@@ -262,10 +262,12 @@ public class AttackReduceAntiKB extends Module {
                 || packet instanceof SPlayerPositionLookPacket
                 || packet instanceof SEntityPacket //实体位置包s14
                 || packet instanceof SEntityTeleportPacket //实体tp包
+                || packet instanceof SPlayerLookPacket //头
                 || packet instanceof SMultiBlockChangePacket //方块
                 || packet instanceof SChangeBlockPacket //方块
                 || packet instanceof SCooldownPacket //冷却条?
                 || packet instanceof SPlayEntityEffectPacket //效果
+                || packet instanceof SRemoveEntityEffectPacket //效果
                 || packet instanceof SEntityStatusPacket && ((SEntityStatusPacket) packet).getOpCode() != 2//实体状态 2为受伤
                 || packet instanceof SEntityMetadataPacket && ((SEntityMetadataPacket) packet).getEntityId() == Objects.requireNonNull(mc.player).getEntityId() //玩家数据包 不延迟可能报模拟
                 || packet instanceof SEntityPropertiesPacket && ((SEntityPropertiesPacket) packet).getEntityId() == Objects.requireNonNull(mc.player).getEntityId() //玩家属性包 不延迟可能报模拟
