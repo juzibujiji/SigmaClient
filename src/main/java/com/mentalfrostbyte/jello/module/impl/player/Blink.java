@@ -52,7 +52,36 @@ public class Blink extends Module {
 
     @Override
     public void onEnable() {
-        clientPlayerEntity = new RemoteClientPlayerEntity(mc.world, mc.player.getGameProfile());
+        if (mc.world == null || mc.player == null) {
+            return;
+        }
+        clientPlayerEntity = new RemoteClientPlayerEntity(mc.world, mc.player.getGameProfile()) {
+            @Override
+            public void tick() {
+                super.tick();
+                this.noClip = true;
+            }
+
+            @Override
+            public boolean canBeCollidedWith() {
+                return false;
+            }
+
+            @Override
+            public boolean canBePushed() {
+                return false;
+            }
+
+            @Override
+            protected void collideWithNearbyEntities() {
+            }
+
+            @Override
+            public void applyEntityCollision(Entity entityIn) {
+            }
+        };
+        clientPlayerEntity.preventEntitySpawning = false;
+        clientPlayerEntity.noClip = true;
         clientPlayerEntity.copyLocationAndAnglesFrom(mc.player);
         clientPlayerEntity.rotationYawHead = mc.player.rotationYawHead;
         clientPlayerEntity.setSprinting(mc.player.serverSprintState);
@@ -61,7 +90,7 @@ public class Blink extends Module {
 
     @EventTarget
     public void onRenderEntity(EventRendererLivingEntity e) {
-        if (e.getEntity() == clientPlayerEntity) {
+        if (clientPlayerEntity != null && e.getEntity() == clientPlayerEntity) {
             e.setAlpha(0.4f);
         }
     }
@@ -69,7 +98,10 @@ public class Blink extends Module {
     @Override
     public void onDisable() {
         releasePackets();
-        mc.world.removeEntityFromWorld(-1);
+        if (mc.world != null) {
+            mc.world.removeEntityFromWorld(-1);
+        }
+        clientPlayerEntity = null;
     }
 
     @EventTarget
