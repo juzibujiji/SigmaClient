@@ -1,6 +1,5 @@
 package com.mentalfrostbyte.jello.module.impl.gui.jello;
 
-import com.mentalfrostbyte.Client;
 import com.mentalfrostbyte.jello.event.impl.game.network.EventSendPacket;
 import com.mentalfrostbyte.jello.managers.GuiManager;
 import com.mentalfrostbyte.jello.module.Draggable;
@@ -22,15 +21,13 @@ import net.minecraft.network.play.client.CUseEntityPacket;
 import net.minecraft.scoreboard.Score;
 import net.minecraft.scoreboard.ScoreObjective;
 import net.minecraft.scoreboard.Scoreboard;
+import net.minecraft.util.math.MathHelper;
 import team.sdhq.eventBus.annotations.EventTarget;
 
 /**
  * TargetHUD 父模块（ModuleWithModuleSettings 多样式架构）。
  * <p>
- * 统一管理坐标 (X/Y)、缩放、毛玻璃开关、目标解析与聊天栏拖拽命中判定，
- * 通过 "Style" 切换具体渲染子模块：
- * - SigmaNG：SigmaNG 原版风格完整移植
- * - MoonLight：MoonLight Type 2 紧凑布局 + Jello 配色适配
+ * 统一管理相对屏幕中心（准星）的偏移坐标 (X/Y)、缩放、毛玻璃开关、目标解析与聊天栏拖拽命中判定。
  */
 public class TargetHUD extends ModuleWithModuleSettings implements Draggable {
 
@@ -55,8 +52,8 @@ public class TargetHUD extends ModuleWithModuleSettings implements Draggable {
                 new MoonLightTargetHUD()
         );
         this.setAvailableOnClassic(false);
-        this.x = new NumberSetting<>("X", "Horizontal position", 420.0F, 0.0F, 10000.0F, 1.0F);
-        this.y = new NumberSetting<>("Y", "Vertical position", 300.0F, 0.0F, 10000.0F, 1.0F);
+        this.x = new NumberSetting<>("X", "Horizontal offset from crosshair", 0.0F, -2000.0F, 2000.0F, 1.0F);
+        this.y = new NumberSetting<>("Y", "Vertical offset from crosshair", 70.0F, -2000.0F, 2000.0F, 1.0F);
         this.scale = new NumberSetting<>("Scale", "HUD scale", 1.0F, 0.5F, 2.0F, 0.05F);
         this.blur = new BooleanSetting("Blur", "Enable Jello frosted glass blur", true);
         this.healthBypass = new BooleanSetting("Health Bypass", "Read scoreboard health when available", false);
@@ -128,24 +125,60 @@ public class TargetHUD extends ModuleWithModuleSettings implements Draggable {
         return entity != null && entity.isAlive() && entity.getHealth() > 0.0F;
     }
 
+    private float getActiveScaledWidth() {
+        float baseW = 240.0F;
+        Module active = this.getModWithTypeSetToName();
+        if (active instanceof AbstractTargetHUDStyle style) {
+            baseW = style.getBaseWidth();
+        }
+        return baseW * this.scale.getCurrentValue();
+    }
+
+    private float getActiveScaledHeight() {
+        float baseH = 80.0F;
+        Module active = this.getModWithTypeSetToName();
+        if (active instanceof AbstractTargetHUDStyle style) {
+            baseH = style.getBaseHeight();
+        }
+        return baseH * this.scale.getCurrentValue();
+    }
+
     @Override
     public void setX(float v) {
-        this.x.setCurrentValue(Math.max(0.0F, v));
+        float screenW = mc.getMainWindow().getWidth();
+        float panelW = this.getActiveScaledWidth();
+        float clamped = screenW > 0.0F ? MathHelper.clamp(v, 0.0F, Math.max(0.0F, screenW - panelW)) : Math.max(0.0F, v);
+        this.x.setCurrentValue(clamped + panelW * 0.5F - screenW * 0.5F);
     }
 
     @Override
     public void setY(float v) {
-        this.y.setCurrentValue(Math.max(0.0F, v));
+        float screenH = mc.getMainWindow().getHeight();
+        float panelH = this.getActiveScaledHeight();
+        float clamped = screenH > 0.0F ? MathHelper.clamp(v, 0.0F, Math.max(0.0F, screenH - panelH)) : Math.max(0.0F, v);
+        this.y.setCurrentValue(clamped + panelH * 0.5F - screenH * 0.5F);
     }
 
     @Override
     public float getX() {
-        return this.x.getCurrentValue();
+        float screenW = mc.getMainWindow().getWidth();
+        if (screenW <= 0.0F) {
+            return 0.0F;
+        }
+        float panelW = this.getActiveScaledWidth();
+        float raw = screenW * 0.5F + this.x.getCurrentValue() - panelW * 0.5F;
+        return MathHelper.clamp(raw, 0.0F, Math.max(0.0F, screenW - panelW));
     }
 
     @Override
     public float getY() {
-        return this.y.getCurrentValue();
+        float screenH = mc.getMainWindow().getHeight();
+        if (screenH <= 0.0F) {
+            return 0.0F;
+        }
+        float panelH = this.getActiveScaledHeight();
+        float raw = screenH * 0.5F + this.y.getCurrentValue() - panelH * 0.5F;
+        return MathHelper.clamp(raw, 0.0F, Math.max(0.0F, screenH - panelH));
     }
 
     /**
@@ -161,18 +194,10 @@ public class TargetHUD extends ModuleWithModuleSettings implements Draggable {
         float rs = getRenderScale();
         double mxR = mx / rs;
         double myR = my / rs;
-        float s = this.scale.getCurrentValue();
         float xPos = this.getX();
         float yPos = this.getY();
-
-        float baseW = 240.0F;
-        float baseH = 80.0F;
-        Module active = this.getModWithTypeSetToName();
-        if (active instanceof AbstractTargetHUDStyle style) {
-            baseW = style.getBaseWidth();
-            baseH = style.getBaseHeight();
-        }
-        return mxR >= xPos && mxR <= xPos + baseW * s && myR >= yPos && myR <= yPos + baseH * s;
+        return mxR >= xPos && mxR <= xPos + this.getActiveScaledWidth()
+                && myR >= yPos && myR <= yPos + this.getActiveScaledHeight();
     }
 
     public static boolean isClickable(double x, double y, double dx, double dy, double mx, double my) {
