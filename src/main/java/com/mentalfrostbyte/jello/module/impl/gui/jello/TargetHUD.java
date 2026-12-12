@@ -1,63 +1,151 @@
 package com.mentalfrostbyte.jello.module.impl.gui.jello;
 
+import com.mentalfrostbyte.Client;
+import com.mentalfrostbyte.jello.event.impl.game.network.EventSendPacket;
 import com.mentalfrostbyte.jello.managers.GuiManager;
 import com.mentalfrostbyte.jello.module.Draggable;
+import com.mentalfrostbyte.jello.module.Module;
 import com.mentalfrostbyte.jello.module.data.ModuleCategory;
 import com.mentalfrostbyte.jello.module.data.ModuleWithModuleSettings;
-import com.mentalfrostbyte.jello.module.impl.gui.jello.targethud.ClassicTargetHUD;
+import com.mentalfrostbyte.jello.module.impl.combat.KillAura;
+import com.mentalfrostbyte.jello.module.impl.gui.jello.targethud.AbstractTargetHUDStyle;
+import com.mentalfrostbyte.jello.module.impl.gui.jello.targethud.MoonLightTargetHUD;
+import com.mentalfrostbyte.jello.module.impl.gui.jello.targethud.SigmaNGTargetHUD;
+import com.mentalfrostbyte.jello.module.settings.impl.BooleanSetting;
 import com.mentalfrostbyte.jello.module.settings.impl.NumberSetting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screen.ChatScreen;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.network.play.client.CUseEntityPacket;
+import net.minecraft.scoreboard.Score;
+import net.minecraft.scoreboard.ScoreObjective;
+import net.minecraft.scoreboard.Scoreboard;
+import team.sdhq.eventBus.annotations.EventTarget;
 
 /**
- * TargetHUD 父模块，采用 ModuleWithModuleSettings 架构（与 NoFall / Disabler 一致）。
+ * TargetHUD 父模块（ModuleWithModuleSettings 多样式架构）。
  * <p>
- * 通过 "Style" 下拉切换不同的渲染样式，每个样式是 {@link com.mentalfrostbyte.jello.module.RenderModule}
- * 子模块，位于 {@code targethud} 子包下，各自实现渲染逻辑。
- * <p>
- * 坐标 (X/Y) 由父模块统一管理，便于 ClickGui 拖拽定位与配置持久化。
+ * 统一管理坐标 (X/Y)、缩放、毛玻璃开关、目标解析与聊天栏拖拽命中判定，
+ * 通过 "Style" 切换具体渲染子模块：
+ * - SigmaNG：SigmaNG 原版风格完整移植
+ * - MoonLight：MoonLight Type 2 紧凑布局 + Jello 配色适配
  */
 public class TargetHUD extends ModuleWithModuleSettings implements Draggable {
 
-    public NumberSetting<Float> x = new NumberSetting<>("X", "X", 0, 0, 10000, 10) {
-        /*@Override
-        public boolean isHidden() {
-            return true;
-        }*/
-    };
+    private static final long MANUAL_TARGET_HOLD_MS = 2500L;
 
-    public NumberSetting<Float> y = new NumberSetting<>("Y", "Y", 0, 0, 10000, 10) {
-        /*@Override
-        public boolean isHidden() {
-            return true;
-        }*/
-    };
+    public final NumberSetting<Float> x;
+    public final NumberSetting<Float> y;
+    public final NumberSetting<Float> scale;
+    public final BooleanSetting blur;
+    public final BooleanSetting healthBypass;
 
-    public NumberSetting<Float> scale = new NumberSetting<>("Scale", "HUD scale", 1.0F, 0.5F, 2.0F, 0.1F);
-
-    public NumberSetting<Float> opacity = new NumberSetting<>("Opacity", "Panel opacity", 1.0F, 0.1F, 1.0F, 0.05F);
-
-    public NumberSetting<Float> panelAlpha = new NumberSetting<>("PanelAlpha", "Background transparency", 0.65F, 0.0F, 1.0F, 0.05F);
+    private LivingEntity manualAttackTarget;
+    private long lastManualAttackTime;
 
     public TargetHUD() {
-        super(ModuleCategory.GUI, "TargetHud", "Target HUD", "Style",new ClassicTargetHUD()
+        super(
+                ModuleCategory.GUI,
+                "TargetHud",
+                "Target HUD",
+                "Style",
+                new SigmaNGTargetHUD(),
+                new MoonLightTargetHUD()
         );
-        this.registerSetting(x, y, scale, opacity, panelAlpha);
+        this.setAvailableOnClassic(false);
+        this.x = new NumberSetting<>("X", "Horizontal position", 420.0F, 0.0F, 10000.0F, 1.0F);
+        this.y = new NumberSetting<>("Y", "Vertical position", 300.0F, 0.0F, 10000.0F, 1.0F);
+        this.scale = new NumberSetting<>("Scale", "HUD scale", 1.0F, 0.5F, 2.0F, 0.05F);
+        this.blur = new BooleanSetting("Blur", "Enable Jello frosted glass blur", true);
+        this.healthBypass = new BooleanSetting("Health Bypass", "Read scoreboard health when available", false);
+        this.registerSetting(this.x, this.y, this.scale, this.blur, this.healthBypass);
     }
 
+    @Override
+    public void onDisable() {
+        super.onDisable();
+        this.manualAttackTarget = null;
+    }
+
+    @EventTarget
+    public void onSendPacket(EventSendPacket event) {
+        if (!this.isEnabled() || mc.world == null || mc.player == null) {
+            return;
+        }
+        if (event.packet instanceof CUseEntityPacket packet
+                && packet.getAction() == CUseEntityPacket.Action.ATTACK) {
+            Entity entity = packet.getEntityFromWorld(mc.world);
+            if (entity instanceof LivingEntity && entity != mc.player) {
+                this.manualAttackTarget = (LivingEntity) entity;
+                this.lastManualAttackTime = System.currentTimeMillis();
+            }
+        }
+    }
+
+    public boolean shouldUseBlur() {
+        return this.blur.getCurrentValue();
+    }
+
+    public LivingEntity resolveTarget() {
+        if (KillAura.targetEntity instanceof LivingEntity auraTarget && isValidLivingTarget(auraTarget)) {
+            return auraTarget;
+        }
+        if (KillAura.targetData != null
+                && KillAura.targetData.getEntity() instanceof LivingEntity timedTarget
+                && isValidLivingTarget(timedTarget)) {
+            return timedTarget;
+        }
+        if (this.manualAttackTarget != null) {
+            boolean expired = System.currentTimeMillis() - this.lastManualAttackTime > MANUAL_TARGET_HOLD_MS;
+            if (!expired && isValidLivingTarget(this.manualAttackTarget)
+                    && mc.player.getDistance(this.manualAttackTarget) <= 12.0F) {
+                return this.manualAttackTarget;
+            }
+            this.manualAttackTarget = null;
+        }
+        if (mc.currentScreen instanceof ChatScreen) {
+            return mc.player;
+        }
+        return null;
+    }
+
+    public float getEffectiveHealth(LivingEntity target) {
+        float health = target.getHealth();
+        if (this.healthBypass.getCurrentValue() && target instanceof PlayerEntity player && mc.world != null) {
+            Scoreboard scoreboard = player.getWorldScoreboard();
+            ScoreObjective objective = scoreboard.getObjectiveInDisplaySlot(2);
+            if (objective != null) {
+                Score score = scoreboard.getOrCreateScore(player.getScoreboardName(), objective);
+                health = (float) score.getScorePoints();
+            }
+        }
+        return health;
+    }
+
+    private static boolean isValidLivingTarget(LivingEntity entity) {
+        return entity != null && entity.isAlive() && entity.getHealth() > 0.0F;
+    }
+
+    @Override
     public void setX(float v) {
-        this.x.setCurrentValue(v);
+        this.x.setCurrentValue(Math.max(0.0F, v));
     }
 
+    @Override
     public void setY(float v) {
-        this.y.setCurrentValue(v);
+        this.y.setCurrentValue(Math.max(0.0F, v));
     }
 
+    @Override
     public float getX() {
-        return this.x.currentValue;
+        return this.x.getCurrentValue();
     }
 
+    @Override
     public float getY() {
-        return this.y.currentValue;
+        return this.y.getCurrentValue();
     }
 
     /**
@@ -68,21 +156,23 @@ public class TargetHUD extends ModuleWithModuleSettings implements Draggable {
         return (1.0F / (float) Minecraft.getInstance().getMainWindow().getGuiScaleFactor()) * GuiManager.scaleFactor;
     }
 
-    /**
-     * 判断鼠标是否悬停在 TargetHUD 区域上，供聊天栏拖拽使用。
-     * 鼠标坐标是标准 GUI 空间，面板绘制在渲染空间（经 renderWatermark 缩放），
-     * 需要将鼠标坐标除以渲染缩放系数转换到渲染空间后再比较。
-     */
+    @Override
     public boolean isHover(double mx, double my) {
         float rs = getRenderScale();
         double mxR = mx / rs;
         double myR = my / rs;
         float s = this.scale.getCurrentValue();
-        float xPos = this.x.getCurrentValue();
-        float yPos = this.y.getCurrentValue();
-        float width = 220.0F * s;
-        float height = 90.0F * s;
-        return mxR >= xPos && mxR <= xPos + width && myR >= yPos && myR <= yPos + height;
+        float xPos = this.getX();
+        float yPos = this.getY();
+
+        float baseW = 240.0F;
+        float baseH = 80.0F;
+        Module active = this.getModWithTypeSetToName();
+        if (active instanceof AbstractTargetHUDStyle style) {
+            baseW = style.getBaseWidth();
+            baseH = style.getBaseHeight();
+        }
+        return mxR >= xPos && mxR <= xPos + baseW * s && myR >= yPos && myR <= yPos + baseH * s;
     }
 
     public static boolean isClickable(double x, double y, double dx, double dy, double mx, double my) {

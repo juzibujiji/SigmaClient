@@ -152,6 +152,47 @@ public final class SkijaFontRenderer {
         drawTextInternal(text, x, yTop, fontSize, color, face, face, true);
     }
 
+    /** Pure HarmonyOS Sans SC text rendering for all characters (ASCII, digits, and CJK). */
+    public static void drawHarmonyText(String text, float x, float yTop, float fontSize, int color, FontWeight weight) {
+        drawHarmonyText(text, x, yTop, fontSize, color, weight, 1.0f);
+    }
+
+    /**
+     * Crisp 1:1 physical-pixel-aligned HarmonyOS Sans SC text rendering.
+     * Rasterizes directly at the exact on-screen physical pixel size (GuiManager.scaleFactor * hudScale)
+     * with native Skia grayscale alpha coverage and draws an unrounded quad snapped to the physical pixel grid,
+     * avoiding both 4x downscale blur and RenderUtil.drawImage's integer width/height stretching.
+     */
+    public static void drawHarmonyText(String text, float x, float yTop, float fontSize, int color, FontWeight weight, float hudScale) {
+        ensureInitialized();
+        if (!initialized || text == null || text.isEmpty()) {
+            return;
+        }
+        Typeface face = cjkFaceFor(weight);
+        if (face == null) {
+            return;
+        }
+        float deviceScale = Math.max(1.0f, Math.round(com.mentalfrostbyte.jello.managers.GuiManager.scaleFactor * Math.max(0.5f, hudScale) * 20.0f) / 20.0f);
+        CachedText cached = getCachedCrispHarmonyText(text, fontSize, face, "harmony_1to1_" + weight.name(), deviceScale);
+        if (cached == null) {
+            return;
+        }
+
+        float snappedX = Math.round(x * deviceScale) / deviceScale;
+        float snappedY = Math.round(yTop * deviceScale) / deviceScale - (2.0f / deviceScale);
+        drawCrispTextureQuad(snappedX, snappedY, cached.displayWidth, cached.displayHeight, cached.texture, color, cached.guardBorder);
+    }
+
+    /** Measures pure HarmonyOS Sans SC text width for all characters (ASCII, digits, and CJK). */
+    public static float getHarmonyTextWidth(String text, float fontSize, FontWeight weight) {
+        ensureInitialized();
+        if (!initialized || text == null || text.isEmpty()) {
+            return 0.0f;
+        }
+        Typeface face = cjkFaceFor(weight);
+        return measureCrispTextSegment(text, fontSize, face);
+    }
+
     private static void drawTextInternal(String text, float x, float y, float fontSize, int color,
                                          Typeface asciiFace, Typeface fixedCjkFace, boolean topAligned) {
         if (!initialized || text == null || text.isEmpty()) {
@@ -434,6 +475,150 @@ public final class SkijaFontRenderer {
         }
     }
 
+    private static float measureCrispTextSegment(String text, float fontSize, Typeface typeface) {
+        if (typeface == null || text == null || text.isEmpty()) {
+            return 0.0f;
+        }
+        try (Font font = new Font(typeface, fontSize)) {
+            font.setSubpixel(true);
+            font.setHinting(FontHinting.NORMAL);
+            font.setEdging(FontEdging.ANTI_ALIAS);
+            return font.measureTextWidth(text);
+        }
+    }
+
+    private static CachedText getCachedCrispHarmonyText(String text, float fontSize, Typeface typeface, String fontKey, float deviceScale) {
+        if (typeface == null || text == null || text.isEmpty()) {
+            return null;
+        }
+        int scaleKey = Math.round(deviceScale * 100.0f);
+        String cacheKey = fontKey + "_" + System.identityHashCode(typeface) + "|"
+                + Math.round(fontSize * 100.0f) + "|d" + scaleKey + "|" + text;
+        synchronized (textCache) {
+            CachedText cached = textCache.get(cacheKey);
+            if (cached != null) {
+                return cached;
+            }
+            cached = rasterizeCrispText(text, fontSize, typeface, cacheKey, deviceScale);
+            if (cached != null) {
+                textCache.put(cacheKey, cached);
+            }
+            return cached;
+        }
+    }
+
+    private static CachedText rasterizeCrispText(String text, float fontSize, Typeface typeface, String cacheKey, float deviceScale) {
+        float rasterSize = fontSize * deviceScale;
+        try (Font font = new Font(typeface, rasterSize); Paint paint = new Paint()) {
+            paint.setAntiAlias(true);
+            paint.setColor(Color.makeARGB(255, 255, 255, 255));
+            font.setSubpixel(true);
+            font.setHinting(FontHinting.NORMAL);
+            font.setEdging(FontEdging.ANTI_ALIAS);
+
+            FontMetrics metrics = font.getMetrics();
+            int pad = 2;
+            int guardBorder = 2; // Extra transparent border on right/bottom so GL_LINEAR never samples uninitialized POT memory
+            float advanceWidthRaster = Math.max(1.0f, font.measureTextWidth(text, paint));
+            int contentWidth = Math.max(1, (int) Math.ceil(advanceWidthRaster) + pad * 2);
+            int contentHeight = Math.max(1, (int) Math.ceil(metrics.getDescent() - metrics.getAscent()) + pad * 2);
+            int uploadWidth = contentWidth + guardBorder;
+            int uploadHeight = contentHeight + guardBorder;
+            float baseline = (float) Math.ceil(-metrics.getAscent()) + pad;
+
+            float advanceWidth = advanceWidthRaster / deviceScale;
+            float displayWidth = contentWidth / deviceScale;
+            float displayHeight = contentHeight / deviceScale;
+
+            BufferedImage image = new BufferedImage(uploadWidth, uploadHeight, BufferedImage.TYPE_INT_ARGB);
+            Bitmap bitmap = new Bitmap();
+            try {
+                if (!bitmap.allocPixels(new ImageInfo(contentWidth, contentHeight, ColorType.RGBA_8888, ColorAlphaType.PREMUL))) {
+                    return null;
+                }
+                Canvas canvas = new Canvas(bitmap);
+                try {
+                    canvas.clear(0);
+                    canvas.drawString(text, pad, baseline, font, paint);
+                    byte[] rgba = bitmap.readPixels(
+                            new ImageInfo(contentWidth, contentHeight, ColorType.RGBA_8888, ColorAlphaType.PREMUL),
+                            (long) contentWidth * 4L,
+                            0,
+                            0);
+                    if (rgba == null) {
+                        return null;
+                    }
+                    int src = 0;
+                    for (int y = 0; y < contentHeight; y++) {
+                        for (int x = 0; x < contentWidth; x++) {
+                            src += 3;
+                            int a = rgba[src++] & 0xFF;
+                            image.setRGB(x, y, a == 0 ? 0 : ((a << 24) | 0x00FFFFFF));
+                        }
+                    }
+                } finally {
+                    canvas.close();
+                }
+            } finally {
+                bitmap.close();
+            }
+
+            Texture texture = SafeTextureUploader.upload("skija_crisp_" + cacheKey.hashCode(), image, false);
+            if (texture == null) {
+                return null;
+            }
+            return new CachedText(texture, advanceWidth, displayWidth, displayHeight, baseline / deviceScale, guardBorder);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return null;
+        }
+    }
+
+    private static void drawCrispTextureQuad(float x, float y, float width, float height, Texture texture, int color, int guardBorder) {
+        if (texture == null) {
+            return;
+        }
+        float a = (float) (color >> 24 & 0xFF) / 255.0f;
+        float r = (float) (color >> 16 & 0xFF) / 255.0f;
+        float g = (float) (color >> 8 & 0xFF) / 255.0f;
+        float b = (float) (color & 0xFF) / 255.0f;
+
+        int previousActiveTexture = org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL13.GL_ACTIVE_TEXTURE);
+        com.mojang.blaze3d.systems.RenderSystem.activeTexture(org.lwjgl.opengl.GL13.GL_TEXTURE0);
+        com.mojang.blaze3d.systems.RenderSystem.enableBlend();
+        com.mojang.blaze3d.systems.RenderSystem.enableTexture();
+        com.mojang.blaze3d.systems.RenderSystem.blendFuncSeparate(770, 771, 0, 1);
+        com.mojang.blaze3d.systems.RenderSystem.color4f(r, g, b, a);
+        org.lwjgl.opengl.GL11.glColor4f(r, g, b, a);
+        org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_BLEND);
+        org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
+
+        texture.bind();
+        org.lwjgl.opengl.GL11.glTexParameteri(org.lwjgl.opengl.GL11.GL_TEXTURE_2D, org.lwjgl.opengl.GL11.GL_TEXTURE_MIN_FILTER, org.lwjgl.opengl.GL11.GL_LINEAR);
+        org.lwjgl.opengl.GL11.glTexParameteri(org.lwjgl.opengl.GL11.GL_TEXTURE_2D, org.lwjgl.opengl.GL11.GL_TEXTURE_MAG_FILTER, org.lwjgl.opengl.GL11.GL_LINEAR);
+
+        float usableW = Math.max(1.0f, (float) (texture.getImageWidth() - guardBorder));
+        float usableH = Math.max(1.0f, (float) (texture.getImageHeight() - guardBorder));
+        float uMax = usableW / (float) texture.getTextureWidth();
+        float vMax = usableH / (float) texture.getTextureHeight();
+
+        org.lwjgl.opengl.GL11.glBegin(org.lwjgl.opengl.GL11.GL_QUADS);
+        org.lwjgl.opengl.GL11.glTexCoord2f(0.0f, 0.0f);
+        org.lwjgl.opengl.GL11.glVertex2f(x, y);
+        org.lwjgl.opengl.GL11.glTexCoord2f(0.0f, vMax);
+        org.lwjgl.opengl.GL11.glVertex2f(x, y + height);
+        org.lwjgl.opengl.GL11.glTexCoord2f(uMax, vMax);
+        org.lwjgl.opengl.GL11.glVertex2f(x + width, y + height);
+        org.lwjgl.opengl.GL11.glTexCoord2f(uMax, 0.0f);
+        org.lwjgl.opengl.GL11.glVertex2f(x + width, y);
+        org.lwjgl.opengl.GL11.glEnd();
+
+        org.lwjgl.opengl.GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+        com.mojang.blaze3d.systems.RenderSystem.color4f(1.0f, 1.0f, 1.0f, 1.0f);
+        com.mojang.blaze3d.systems.RenderSystem.disableBlend();
+        com.mojang.blaze3d.systems.RenderSystem.activeTexture(previousActiveTexture);
+    }
+
     /**
      * Ported verbatim from the reference FontRenderer.setupFont (known-good smooth result):
      * subpixel positioning + FULL hinting + SUBPIXEL_ANTI_ALIAS edging. The RGB subpixel
@@ -552,13 +737,19 @@ public final class SkijaFontRenderer {
         private final float displayWidth;
         private final float displayHeight;
         private final float baseline;
+        private final int guardBorder;
 
         private CachedText(Texture texture, float advanceWidth, float displayWidth, float displayHeight, float baseline) {
+            this(texture, advanceWidth, displayWidth, displayHeight, baseline, 0);
+        }
+
+        private CachedText(Texture texture, float advanceWidth, float displayWidth, float displayHeight, float baseline, int guardBorder) {
             this.texture = texture;
             this.advanceWidth = advanceWidth;
             this.displayWidth = displayWidth;
             this.displayHeight = displayHeight;
             this.baseline = baseline;
+            this.guardBorder = guardBorder;
         }
 
         private void dispose() {
