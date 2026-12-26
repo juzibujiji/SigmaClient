@@ -12,6 +12,7 @@ import com.mentalfrostbyte.jello.gui.impl.jello.buttons.ScrollableContentPanel;
 import com.mentalfrostbyte.jello.gui.impl.jello.buttons.TextField;
 import com.mentalfrostbyte.jello.module.Module;
 import com.mentalfrostbyte.jello.module.data.ModuleWithModuleSettings;
+import com.mentalfrostbyte.jello.module.impl.gui.jello.CinematicShader;
 import com.mentalfrostbyte.jello.module.settings.Setting;
 import com.mentalfrostbyte.jello.module.settings.impl.*;
 import com.mentalfrostbyte.jello.util.client.render.FontSizeAdjust;
@@ -153,6 +154,27 @@ public class SettingPanel extends ScrollableContentPanel implements Class4342 {
                 panel.addToList(var34);
                 panel.addToList(var42);
                 var4 += 27 + var5;
+                break;
+            case KEYBIND:
+                KeybindSetting keybindSetting = (KeybindSetting) setting;
+                Text keybindLabel = new Text(panel, setting.getName() + "lbl", var3, var4 + 3, this.field21222, 28,
+                        Text.defaultColorHelper, setting.getName(), ResourceRegistry.JelloLightFont20);
+                KeybindComponent keybindCap = new KeybindComponent(
+                        panel,
+                        setting.getName() + "keycap",
+                        panel.getWidthA() - 48 - var5,
+                        var4 + 3,
+                        var5,
+                        keybindSetting);
+                this.field21223.put(keybindLabel, setting);
+                keybindSetting.addObserver(var2x -> keybindCap.recalculateBounds());
+                keybindCap.setSize((var1x, var2x) -> {
+                    ((KeybindComponent) var1x).recalculateBounds();
+                    var1x.setXA(var2x.getWidthA() - var1x.getWidthA() - var5);
+                });
+                panel.addToList(keybindLabel);
+                panel.addToList(keybindCap);
+                var4 += 30 + var5;
                 break;
             case UNUSED:
             default:
@@ -513,6 +535,9 @@ public class SettingPanel extends ScrollableContentPanel implements Class4342 {
     }
 
     private void method13511() {
+        if (this.module instanceof CinematicShader cinematicShader) {
+            cinematicShader.refreshAvailableShaderPacks();
+        }
         int var4 = 20;
 
         for (Setting<?> setting : this.module.getSettingMap().values()) {

@@ -175,6 +175,17 @@ public class EntityAliases
         return aint;
     }
 
+    public static int[] captureSnapshot()
+    {
+        return entityAliases;
+    }
+
+    public static void restoreSnapshot(int[] snapshot)
+    {
+        entityAliases = snapshot;
+        updateOnResourcesReloaded = false;
+    }
+
     public static void reset()
     {
         entityAliases = null;

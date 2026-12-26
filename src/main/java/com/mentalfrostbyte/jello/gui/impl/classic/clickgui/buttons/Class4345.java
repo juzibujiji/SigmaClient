@@ -10,6 +10,7 @@ import com.mentalfrostbyte.jello.module.data.ModuleWithModuleSettings;
 import com.mentalfrostbyte.jello.module.settings.Setting;
 import com.mentalfrostbyte.jello.module.settings.SettingType;
 import com.mentalfrostbyte.jello.module.settings.impl.InputSetting;
+import com.mentalfrostbyte.jello.module.settings.impl.KeybindSetting;
 import com.mentalfrostbyte.jello.module.settings.impl.ModeSetting;
 import com.mentalfrostbyte.jello.module.settings.impl.NumberSetting;
 import com.mentalfrostbyte.jello.module.settings.impl.TextBoxSetting;
@@ -135,9 +136,19 @@ public class Class4345 extends ScrollableContentPanel {
                 var12.setSize((var2x, var3x) -> var2x.setXA(screen.getWidthA() - 123 - value));
                 screen.addToList(var12);
                 y += 27 + value;
+                break;
+            case KEYBIND:
+                ClassicKeybindButton keyBtn = new ClassicKeybindButton(
+                        screen, setting.getName() + "key", x + 125, y + 3, 58, 20, (KeybindSetting) setting
+                );
+                screen.addToList(keyBtn);
+                y += 20 + value;
+                break;
             case SUBOPTION:
             case BOOLEAN2:
             case UNUSED:
+            default:
+                break;
         }
 
         return y - (value - 10);

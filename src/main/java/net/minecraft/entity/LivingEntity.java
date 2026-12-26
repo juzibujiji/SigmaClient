@@ -220,6 +220,7 @@ public abstract class LivingEntity extends Entity {
      * {@link #livingTick} for diagnostics and phase selection. Debug-only state.
      */
     private boolean travelSwimHopCandidate;
+    protected boolean moveMathCancelled;
 
     /**
      * 重锤砸落攻击命中后置位，下一次落地时免除坠落伤害并自动清除。
@@ -2176,9 +2177,9 @@ public abstract class LivingEntity extends Entity {
     public void travel(Vector3d travelVector) {
         this.travelSwimHopCandidate = false;
 
-        EventMoveMath event = new EventMoveMath();
-        EventBus.call(event);
-        if(event.cancelled) return;
+        if (this.moveMathCancelled) {
+            return;
+        }
 
         if (this.isServerWorld() || this.canPassengerSteer()) {
             final boolean use1_21Movement = ModernMovementPhysics.shouldUseVanilla1_21MovementPhysics();
@@ -2736,7 +2737,7 @@ public abstract class LivingEntity extends Entity {
      * use this to react to sunlight and start to burn.
      */
     public void livingTick() {
-        if (this.jumpTicks > 0) {
+        if (!this.moveMathCancelled && this.jumpTicks > 0) {
             --this.jumpTicks;
         }
 
@@ -2764,9 +2765,11 @@ public abstract class LivingEntity extends Entity {
             --this.interpTicksHead;
         }
 
-        Vector3d vector3d = this.getMotion();
-        // 1.21.5+: combined horizontal threshold (x*x+z*z < 9e-6); older: per-axis 0.003/0.005
-        this.setMotion(ModernMovementPhysics.applyMovementThreshold(vector3d, this instanceof PlayerEntity));
+        if (!this.moveMathCancelled) {
+            Vector3d vector3d = this.getMotion();
+            // 1.21.5+: combined horizontal threshold (x*x+z*z < 9e-6); older: per-axis 0.003/0.005
+            this.setMotion(ModernMovementPhysics.applyMovementThreshold(vector3d, this instanceof PlayerEntity));
+        }
         this.world.getProfiler().startSection("ai");
 
         if (this.isMovementBlocked()) {
@@ -2780,6 +2783,9 @@ public abstract class LivingEntity extends Entity {
         }
 
         this.world.getProfiler().endSection();
+        if (this.moveMathCancelled) {
+            return;
+        }
         this.world.getProfiler().startSection("jump");
 
         if (this.isJumping && this.func_241208_cS_()) {

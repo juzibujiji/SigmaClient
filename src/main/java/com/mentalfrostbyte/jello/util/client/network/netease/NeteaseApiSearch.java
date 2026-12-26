@@ -3,6 +3,8 @@ package com.mentalfrostbyte.jello.util.client.network.netease;
 
 
 import com.google.gson.*;
+import com.mentalfrostbyte.jello.util.client.music.LrcParser;
+import com.mentalfrostbyte.jello.util.client.music.YrcParser;
 
 
 
@@ -708,99 +710,143 @@ public class NeteaseApiSearch {
 
 
     /**
-
-     * 获取歌词。
-
-     *
-
-     * @param songId 歌曲 ID
-
-     * @return 歌词文本：优先 YRC 逐词格式，无逐词数据时为普通 LRC；失败返回 null
-
+     * Parsed lyrics payload from NetEase Cloud Music (primary lines + optional word-level YRC + merged translations).
      */
+    public static class NeteaseLyricsResult {
+        public final String primaryRaw;
+        public final String translationRaw;
+        public final List<LrcParser.LyricLine> lines;
+        public final List<YrcParser.YrcLine> yrcLines;
 
-    public static String getLyrics(long songId) {
+        public NeteaseLyricsResult(String primaryRaw, String translationRaw,
+                                   List<LrcParser.LyricLine> lines,
+                                   List<YrcParser.YrcLine> yrcLines) {
+            this.primaryRaw = primaryRaw;
+            this.translationRaw = translationRaw;
+            this.lines = lines;
+            this.yrcLines = yrcLines;
+        }
 
+        public boolean hasLines() {
+            return this.lines != null && !this.lines.isEmpty();
+        }
+
+        public boolean hasYrc() {
+            return this.yrcLines != null && !this.yrcLines.isEmpty();
+        }
+    }
+
+    /**
+     * Fetches primary lyrics (YRC preferred, LRC fallback) and merges bilingual translations
+     * ({@code ytlrc.lyric} preferred for YRC, {@code tlyric.lyric} fallback).
+     */
+    public static NeteaseLyricsResult fetchLyricsBundle(long songId) {
         try {
-
             JsonObject data = new JsonObject();
-
             data.addProperty("id", songId);
-
             data.addProperty("lv", -1);
-
             data.addProperty("tv", -1);
-
-            // yv/ytv：逐词（YRC）歌词版本。不传这两个参数时响应里根本不会有 yrc 字段
             data.addProperty("yv", -1);
-
             data.addProperty("ytv", -1);
-
             data.addProperty("csrf_token", "");
 
-
-
             String[] encrypted = NeteaseApiEncrypt.encrypt(data.toString());
-
             String body = "params=" + urlEncode(encrypted[0])
-
                     + "&encSecKey=" + urlEncode(encrypted[1]);
 
-
-
             String cookie = NeteaseApiLogin.isLoggedIn()
-
                     ? NeteaseApiLogin.getLoginCookie() : "";
-
             String response = NeteaseApiLogin.postRequest(
-
                     BASE_URL + "/weapi/song/lyric", body, cookie);
-
-
 
             JsonObject json = JsonParser.parseString(response).getAsJsonObject();
 
-            // 优先返回 YRC 逐词歌词（如果可用），否则回退到普通 LRC
-            if (json.has("yrc") && !json.get("yrc").isJsonNull()) {
+            String yrcText = extractLyricField(json, "yrc");
+            String lrcText = extractLyricField(json, "lrc");
+            String ytlrcText = extractLyricField(json, "ytlrc");
+            String tlyricText = extractLyricField(json, "tlyric");
 
-                JsonObject yrc = json.getAsJsonObject("yrc");
-
-                if (yrc.has("lyric") && !yrc.get("lyric").isJsonNull()) {
-
-                    String yrcText = yrc.get("lyric").getAsString();
-
-                    if (yrcText != null && !yrcText.isEmpty()) {
-
-                        return yrcText;
-
+            if (yrcText != null && !yrcText.isEmpty() && YrcParser.isYrc(yrcText)) {
+                List<YrcParser.YrcLine> yrcLines = YrcParser.parse(yrcText);
+                if (yrcLines != null && !yrcLines.isEmpty()) {
+                    List<LrcParser.LyricLine> primaryLines = new ArrayList<>(yrcLines.size());
+                    for (YrcParser.YrcLine yl : yrcLines) {
+                        primaryLines.add(new LrcParser.LyricLine(yl.startTime, yl.content));
                     }
-
+                    String chosenTrans = (ytlrcText != null && !ytlrcText.trim().isEmpty())
+                            ? ytlrcText : tlyricText;
+                    if (chosenTrans != null && !chosenTrans.trim().isEmpty()) {
+                        List<LrcParser.LyricLine> transLines = parseNeteaseTranslationLines(chosenTrans);
+                        LrcParser.mergeTranslations(primaryLines, transLines);
+                    }
+                    return new NeteaseLyricsResult(yrcText, chosenTrans, primaryLines, yrcLines);
                 }
-
             }
 
-            if (json.has("lrc") && !json.get("lrc").isJsonNull()) {
-
-                JsonObject lrc = json.getAsJsonObject("lrc");
-
-                if (lrc.has("lyric") && !lrc.get("lyric").isJsonNull()) {
-
-                    return lrc.get("lyric").getAsString();
-
+            if (lrcText != null && !lrcText.isEmpty()) {
+                List<LrcParser.LyricLine> primaryLines = LrcParser.parseLrc(lrcText);
+                String chosenTrans = (tlyricText != null && !tlyricText.trim().isEmpty())
+                        ? tlyricText : ytlrcText;
+                if (chosenTrans != null && !chosenTrans.trim().isEmpty()) {
+                    List<LrcParser.LyricLine> transLines = parseNeteaseTranslationLines(chosenTrans);
+                    LrcParser.mergeTranslations(primaryLines, transLines);
                 }
-
+                return new NeteaseLyricsResult(lrcText, chosenTrans, primaryLines, null);
             }
-
         } catch (Exception e) {
-
-            System.err.println("[NeteaseSearch] getLyrics failed: " + e.getMessage());
-
+            System.err.println("[NeteaseSearch] fetchLyricsBundle failed: " + e.getMessage());
             e.printStackTrace();
-
         }
-
         return null;
+    }
 
+    private static String extractLyricField(JsonObject json, String key) {
+        if (json == null || !json.has(key) || json.get(key).isJsonNull() || !json.get(key).isJsonObject()) {
+            return null;
+        }
+        JsonObject sub = json.getAsJsonObject(key);
+        if (sub.has("lyric") && !sub.get("lyric").isJsonNull()) {
+            return sub.get("lyric").getAsString();
+        }
+        return null;
+    }
+
+    /**
+     * Parses NetEase translation text: standard {@code [mm:ss.xx]} LRC timestamps,
+     * or {@code [startMs,durMs]text} lines occasionally returned inside {@code ytlrc}.
+     */
+    private static List<LrcParser.LyricLine> parseNeteaseTranslationLines(String transText) {
+        List<LrcParser.LyricLine> parsed = LrcParser.parseLrc(transText);
+        if (parsed != null && !parsed.isEmpty()) {
+            return parsed;
+        }
+        List<LrcParser.LyricLine> msLines = new ArrayList<>();
+        java.util.regex.Pattern msHeader = java.util.regex.Pattern.compile("^\\[(\\d+),(\\d+)\\](.*)$");
+        for (String raw : transText.split("\n")) {
+            if (raw == null) continue;
+            String trimmed = raw.trim();
+            java.util.regex.Matcher m = msHeader.matcher(trimmed);
+            if (m.find()) {
+                long startMs = Long.parseLong(m.group(1));
+                String text = m.group(3).replaceAll("\\(\\d+,\\d+(?:,\\d+)?\\)", "").trim();
+                if (!LrcParser.isIgnoredPlaceholder(text)) {
+                    msLines.add(new LrcParser.LyricLine(startMs, text));
+                }
+            }
+        }
+        java.util.Collections.sort(msLines);
+        return msLines;
+    }
+
+    /**
+     * 获取歌词。
+     *
+     * @param songId 歌曲 ID
+     * @return 歌词文本：优先 YRC 逐词格式，无逐词数据时为普通 LRC；失败返回 null
+     */
+    public static String getLyrics(long songId) {
+        NeteaseLyricsResult bundle = fetchLyricsBundle(songId);
+        return bundle != null ? bundle.primaryRaw : null;
     }
 
 

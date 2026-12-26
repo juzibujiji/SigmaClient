@@ -44,6 +44,10 @@ public class KeyStrokes extends Module {
         if (this.isEnabled() && mc.player != null) {
             if (!Minecraft.getInstance().gameSettings.showDebugInfo) {
                 if (!Minecraft.getInstance().gameSettings.hideGUI) {
+                    int cinemaTop = Math.round(CinematicShader.getActiveBarHeight());
+                    if (cinemaTop > 0 && event.getYOffset() < 99 + cinemaTop) {
+                        event.setYOffset(99 + cinemaTop);
+                    }
                     this.yBase = event.getYOffset();
                     if (Client.getInstance().guiManager.getGuiBlur()) {
                         for (Keystroke keystroke : Keystroke.values()) {

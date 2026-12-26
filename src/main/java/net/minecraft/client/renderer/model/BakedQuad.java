@@ -137,7 +137,7 @@ public class BakedQuad implements IVertexProducer
 
     protected void fixVertexData()
     {
-        if (Config.isShaders())
+        if (Config.isShaders() || net.optifine.shaders.Shaders.keepShaderVertexLayoutActive())
         {
             if (this.vertexData.length == DefaultVertexFormats.BLOCK_VANILLA_SIZE)
             {

@@ -58,6 +58,7 @@ public class ModuleManager {
         if (clientMode == ClientMode.JELLO) {
             this.register(new com.mentalfrostbyte.jello.module.impl.gui.jello.ActiveMods());
             this.register(new com.mentalfrostbyte.jello.module.impl.gui.jello.BrainFreeze());
+            this.register(new com.mentalfrostbyte.jello.module.impl.gui.jello.CinematicShader());
             this.register(new com.mentalfrostbyte.jello.module.impl.gui.jello.Compass());
             this.register(new com.mentalfrostbyte.jello.module.impl.gui.jello.Coords());
             this.register(new com.mentalfrostbyte.jello.module.impl.gui.jello.MusicParticles());

@@ -26,6 +26,7 @@ import com.mentalfrostbyte.jello.util.game.render.RenderUtil;
 import com.mentalfrostbyte.jello.util.client.render.Resources;
 import com.mojang.blaze3d.matrix.MatrixStack;
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.MainWindow;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.AbstractGui;
 import net.minecraft.client.gui.screen.IngameMenuScreen;
@@ -44,9 +45,6 @@ import java.util.Map.Entry;
 public class GuiManager {
     public static final Map<Class<? extends net.minecraft.client.gui.screen.Screen>, String> screenToScreenName = new HashMap<Class<? extends net.minecraft.client.gui.screen.Screen>, String>();
     private static final Map<Class<? extends net.minecraft.client.gui.screen.Screen>, Class<? extends Screen>> replacementScreens = new HashMap<Class<? extends net.minecraft.client.gui.screen.Screen>, Class<? extends Screen>>();
-    private static final String IRC_CHAT_HOLDER_CLASS = "com.mentalfrostbyte.jello.gui.impl.irc.IRCChatHolder";
-    private static final String JELLO_IRC_CHAT_SCREEN_CLASS = "com.mentalfrostbyte.jello.gui.impl.jello.ingame.IRCChatScreen";
-    private static final String CLASSIC_IRC_CHAT_SCREEN_CLASS = "com.mentalfrostbyte.jello.gui.impl.classic.irc.ClassicIRCChatScreen";
     public static long arrowCursor;
     public static long pointingHandCursor;
     public static long iBeamCursor;
@@ -56,12 +54,12 @@ public class GuiManager {
     static {
         replacementScreens.put(MainMenuHolder.class, MainMenuScreen.class);
         replacementScreens.put(ClickGuiHolder.class, ClickGuiScreen.class);
-        registerIRCChatReplacement(false);
         replacementScreens.put(KeyboardHolder.class, KeyboardScreen.class);
         replacementScreens.put(MapsHolder.class, MapsScreen.class);
         replacementScreens.put(SnakeHolder.class, SnakeGameScreen.class);
         replacementScreens.put(BirdHolder.class, BirdGameScreen.class);
         replacementScreens.put(SpotlightHolder.class, SpotlightScreen.class);
+        replacementScreens.put(JelloWebHolder.class, JelloWebScreen.class);
         replacementScreens.put(JelloOptionsHolder.class, JelloOptions.class);
         replacementScreens.put(CreditsHolder.class, CreditsScreen.class);
         screenToScreenName.put(ClickGuiHolder.class, "Click GUI");
@@ -70,6 +68,7 @@ public class GuiManager {
         screenToScreenName.put(SnakeHolder.class, "Snake");
         screenToScreenName.put(BirdHolder.class, "Bird");
         screenToScreenName.put(SpotlightHolder.class, "Spotlight");
+        screenToScreenName.put(JelloWebHolder.class, "Jello Web");
     }
 
     public double field41347;
@@ -92,8 +91,8 @@ public class GuiManager {
         pointingHandCursor = GLFW.glfwCreateStandardCursor(GLFW.GLFW_POINTING_HAND_CURSOR);
         iBeamCursor = GLFW.glfwCreateStandardCursor(GLFW.GLFW_IBEAM_CURSOR);
         GLFW.glfwSetCursor(Minecraft.getInstance().getMainWindow().getHandle(), arrowCursor);
-        scaleFactor = (float) (Minecraft.getInstance().getMainWindow().getFramebufferHeight()
-                / Minecraft.getInstance().getMainWindow().getHeight());
+        scaleFactor = (float) Minecraft.getInstance().getMainWindow().getFramebufferHeight()
+                / (float) Math.max(1, Minecraft.getInstance().getMainWindow().getHeight());
     }
 
     public static boolean method33457(net.minecraft.client.gui.screen.Screen screen) {
@@ -150,19 +149,18 @@ public class GuiManager {
         replacementScreens.clear();
         replacementScreens.put(MainMenuHolder.class, ClassicMainScreen.class);
         replacementScreens.put(ClickGuiHolder.class, ClassicClickGui.class);
-        registerIRCChatReplacement(true);
     }
 
     public void useJello() {
         replacementScreens.clear();
         replacementScreens.put(MainMenuHolder.class, MainMenuScreen.class);
         replacementScreens.put(ClickGuiHolder.class, ClickGuiScreen.class);
-        registerIRCChatReplacement(false);
         replacementScreens.put(KeyboardHolder.class, KeyboardScreen.class);
         replacementScreens.put(MapsHolder.class, MapsScreen.class);
         replacementScreens.put(SnakeHolder.class, SnakeGameScreen.class);
         replacementScreens.put(BirdHolder.class, BirdGameScreen.class);
         replacementScreens.put(SpotlightHolder.class, SpotlightScreen.class);
+        replacementScreens.put(JelloWebHolder.class, JelloWebScreen.class);
         replacementScreens.put(JelloOptionsHolder.class, JelloOptions.class);
         replacementScreens.put(CreditsHolder.class, CreditsScreen.class);
         screenToScreenName.put(ClickGuiHolder.class, "Click GUI");
@@ -171,41 +169,17 @@ public class GuiManager {
         screenToScreenName.put(SnakeHolder.class, "Snake");
         screenToScreenName.put(BirdHolder.class, "Bird");
         screenToScreenName.put(SpotlightHolder.class, "Spotlight");
-    }
-
-    private static void registerReplacement(
-            Class<? extends net.minecraft.client.gui.screen.Screen> holder,
-            Class<? extends Screen> replacement,
-            String name
-    ) {
-        replacementScreens.put(holder, replacement);
-        screenToScreenName.put(holder, name);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void registerIRCChatReplacement(boolean classic) {
-        try {
-            Class<?> holder = Class.forName(IRC_CHAT_HOLDER_CLASS);
-            Class<?> replacement = Class.forName(classic ? CLASSIC_IRC_CHAT_SCREEN_CLASS : JELLO_IRC_CHAT_SCREEN_CLASS);
-            if (!net.minecraft.client.gui.screen.Screen.class.isAssignableFrom(holder) || !Screen.class.isAssignableFrom(replacement)) {
-                Client.logger.warn("IRC Chat GUI has incompatible screen types");
-                return;
-            }
-
-            registerReplacement(
-                    (Class<? extends net.minecraft.client.gui.screen.Screen>) holder,
-                    (Class<? extends Screen>) replacement,
-                    "IRC Chat"
-            );
-        } catch (ClassNotFoundException | LinkageError exc) {
-            Client.logger.warn("IRC Chat GUI is not available; skipping screen registration", exc);
-        }
+        screenToScreenName.put(JelloWebHolder.class, "Jello Web");
     }
 
     /**
      * @see net.minecraft.client.KeyboardListener#onKeyEvent
      */
     public void handleKeyEvent(int key, int action) {
+        if (this.screen instanceof com.mentalfrostbyte.jello.gui.impl.jello.ingame.JelloWebScreen webScreen) {
+            webScreen.onDirectGlfwKey(key, action);
+            return;
+        }
         if (action == 1 || action == 2) {
             this.keysPressed.add(key);
         } else if (action == 0) {
@@ -214,6 +188,10 @@ public class GuiManager {
     }
 
     public void addTypedChar(int codePoint, int modifiers) {
+        if (this.screen instanceof com.mentalfrostbyte.jello.gui.impl.jello.ingame.JelloWebScreen webScreen) {
+            webScreen.charTyped((char) codePoint);
+            return;
+        }
         this.charsTyped.add(codePoint);
     }
 
@@ -222,6 +200,19 @@ public class GuiManager {
     }
 
     public void onMouseButtonCallback(int button, int action) {
+        if (this.screen instanceof com.mentalfrostbyte.jello.gui.impl.jello.ingame.JelloWebScreen) {
+            this.field41354[0] = Math.max(0, Math.min(Minecraft.getInstance().getMainWindow().getWidth(),
+                    (int) Minecraft.getInstance().mouseHelper.getMouseX()));
+            this.field41354[1] = Math.max(0, Math.min(Minecraft.getInstance().getMainWindow().getHeight(),
+                    (int) Minecraft.getInstance().mouseHelper.getMouseY()));
+            if (action == 1) {
+                this.onMouseClick(this.field41354[0], this.field41354[1], button);
+                return;
+            } else if (action == 0) {
+                this.onMouseClick2(this.field41354[0], this.field41354[1], button);
+                return;
+            }
+        }
         if (action != 1) {
             if (action == 0) {
                 this.mouseButtonsReleased.add(button);
@@ -299,7 +290,7 @@ public class GuiManager {
         if (Minecraft.getInstance().world != null) {
             GL11.glDisable(GL11.GL_LIGHTING);
             int var3 = 0;
-            int var4 = 0;
+            int var4 = Math.round(com.mentalfrostbyte.jello.module.impl.gui.jello.CinematicShader.getActiveBarHeight());
             int var5 = 170;
 
             if (Minecraft.getInstance().gameSettings.showDebugInfo) {
@@ -309,18 +300,18 @@ public class GuiManager {
             if (Client.getInstance().clientMode != ClientMode.JELLO) {
                 float var7 = 0.5F + TabGUI.animationProgress.calcPercent() * 0.5F;
                 GL11.glAlphaFunc(516, 0.1F);
-                RenderUtil.drawRoundedRect2(4.0F, 2.0F, 106.0F, 28.0F,
+                RenderUtil.drawRoundedRect2(4.0F, 2.0F + var4, 106.0F, 28.0F,
                         RenderUtil2.applyAlpha(ClientColors.DEEP_TEAL.getColor(), 0.6F * var7));
-                RenderUtil.drawString(Resources.bold22, 9.0F, 2.0F, "Sigma",
+                RenderUtil.drawString(Resources.bold22, 9.0F, 2.0F + var4, "Sigma",
                         RenderUtil2.applyAlpha(ClientColors.DEEP_TEAL.getColor(), 0.5F * var7));
                 RenderUtil.drawString(
-                        Resources.bold22, 8.0F, 1.0F, "Sigma", RenderUtil2
+                        Resources.bold22, 8.0F, 1.0F + var4, "Sigma", RenderUtil2
                                 .applyAlpha(ClientColors.LIGHT_GREYISH_BLUE.getColor(), Math.min(1.0F, var7 * 1.2F)));
                 int var8 = Color.getHSBColor((float) (System.currentTimeMillis() % 4000L) / 4000.0F, 1.0F, 1.0F)
                         .getRGB();
-                RenderUtil.drawString(Resources.bold14, 73.0F, 2.0F, "5.1.0",
+                RenderUtil.drawString(Resources.bold14, 73.0F, 2.0F + var4, "5.1.0",
                         RenderUtil2.applyAlpha(ClientColors.DEEP_TEAL.getColor(), 0.5F));
-                RenderUtil.drawString(Resources.bold14, 72.0F, 1.0F, "5.1.0",
+                RenderUtil.drawString(Resources.bold14, 72.0F, 1.0F + var4, "5.1.0",
                         RenderUtil2.applyAlpha(var8, Math.min(1.0F, var7 * 1.4F)));
             } else {
                 if (!(scaleFactor > 1.0F)) {
@@ -455,6 +446,16 @@ public class GuiManager {
     }
 
     public void onResize() throws JsonParseException {
+        MainWindow win = Minecraft.getInstance().getMainWindow();
+        if (win == null || win.getWidth() <= 0 || win.getHeight() <= 0
+                || win.getFramebufferWidth() <= 0 || win.getFramebufferHeight() <= 0) {
+            return;
+        }
+
+        scaleFactor = Math.max(
+                (float) win.getFramebufferWidth() / (float) win.getWidth(),
+                (float) win.getFramebufferHeight() / (float) win.getHeight());
+
         if (this.screen != null) {
             this.getUIConfig(Client.getInstance().config);
 
@@ -465,15 +466,6 @@ public class GuiManager {
             }
 
             this.loadUIConfig(Client.getInstance().config);
-        }
-
-        if (Minecraft.getInstance().getMainWindow().getWidth() != 0
-                && Minecraft.getInstance().getMainWindow().getHeight() != 0) {
-            scaleFactor = (float) Math.max(
-                    Minecraft.getInstance().getMainWindow().getFramebufferWidth()
-                            / Minecraft.getInstance().getMainWindow().getWidth(),
-                    Minecraft.getInstance().getMainWindow().getFramebufferHeight()
-                            / Minecraft.getInstance().getMainWindow().getHeight());
         }
     }
 

@@ -11,5 +11,6 @@ public enum SettingType {
     BOOLEAN2,
     COLOR,
     SPEEDRAMP,
-    FONT_SWITCH
+    FONT_SWITCH,
+    KEYBIND
 }

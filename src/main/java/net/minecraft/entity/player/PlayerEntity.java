@@ -488,13 +488,15 @@ public abstract class PlayerEntity extends LivingEntity {
         this.inventory.tick();
         this.prevCameraYaw = this.cameraYaw;
         super.livingTick();
-        this.jumpMovementFactor = 0.02F;
+        if (!this.moveMathCancelled) {
+            this.jumpMovementFactor = 0.02F;
 
-        if (this.isSprinting()) {
-            this.jumpMovementFactor = (float) ((double) this.jumpMovementFactor + 0.005999999865889549D);
+            if (this.isSprinting()) {
+                this.jumpMovementFactor = (float) ((double) this.jumpMovementFactor + 0.005999999865889549D);
+            }
+
+            this.setAIMoveSpeed((float) this.getAttributeValue(Attributes.MOVEMENT_SPEED));
         }
-
-        this.setAIMoveSpeed((float) this.getAttributeValue(Attributes.MOVEMENT_SPEED));
         float f;
 
         if (this.onGround && !this.getShouldBeDead() && !this.isSwimming()) {

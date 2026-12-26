@@ -7,6 +7,7 @@ import com.mentalfrostbyte.jello.event.impl.player.EventUpdate;
 import com.mentalfrostbyte.jello.event.impl.player.EventSprint;
 import com.mentalfrostbyte.jello.event.impl.player.action.EventUpdatePlayerActionState;
 import com.mentalfrostbyte.jello.event.impl.player.movement.EventMove;
+import com.mentalfrostbyte.jello.event.impl.player.movement.EventMoveMath;
 import com.mentalfrostbyte.jello.event.impl.player.movement.EventMovePacketAfter;
 import com.mentalfrostbyte.jello.event.impl.player.movement.EventSlowDown;
 import com.mentalfrostbyte.jello.event.impl.player.movement.EventMotion;
@@ -1135,7 +1136,14 @@ public class ClientPlayerEntity extends AbstractClientPlayerEntity {
             this.movementInput.jump = true;
         }
 
-        if (!this.noClip) {
+        this.moveMathCancelled = false;
+        if (!vanillaMovement && this == this.mc.player) {
+            EventMoveMath eventMoveMath = new EventMoveMath();
+            EventBus.call(eventMoveMath);
+            this.moveMathCancelled = eventMoveMath.cancelled;
+        }
+
+        if (!this.moveMathCancelled && !this.noClip) {
             this.setPlayerOffsetMotion(this.getPosX() - (double) this.getWidth() * 0.35D,
                     this.getPosZ() + (double) this.getWidth() * 0.35D);
             this.setPlayerOffsetMotion(this.getPosX() - (double) this.getWidth() * 0.35D,
@@ -1271,7 +1279,7 @@ public class ClientPlayerEntity extends AbstractClientPlayerEntity {
             }
         }
 
-        if (this.movementInput.jump && !flag7 && !flag && !this.abilities.isFlying && !this.isPassenger()
+        if (!this.moveMathCancelled && this.movementInput.jump && !flag7 && !flag && !this.abilities.isFlying && !this.isPassenger()
                 && (targetVersion.olderThanOrEqualTo(ProtocolVersion.v1_15_1) || !this.isOnLadder())) {
             ItemStack itemstack = this.getItemStackFromSlot(EquipmentSlotType.CHEST);
 
@@ -1282,7 +1290,7 @@ public class ClientPlayerEntity extends AbstractClientPlayerEntity {
 
         this.wasFallFlying = this.isElytraFlying();
 
-        if (this.isInWater() && this.movementInput.sneaking && this.func_241208_cS_()) {
+        if (!this.moveMathCancelled && this.isInWater() && this.movementInput.sneaking && this.func_241208_cS_()) {
             this.handleFluidSneak();
         }
 
@@ -1294,7 +1302,7 @@ public class ClientPlayerEntity extends AbstractClientPlayerEntity {
             this.counterInWater = MathHelper.clamp(this.counterInWater - 10, 0, 600);
         }
 
-        if (this.abilities.isFlying && this.isCurrentViewEntity()) {
+        if (!this.moveMathCancelled && this.abilities.isFlying && this.isCurrentViewEntity()) {
             int j = 0;
 
             if (this.movementInput.sneaking) {
@@ -1347,7 +1355,11 @@ public class ClientPlayerEntity extends AbstractClientPlayerEntity {
         }
 
         SneakMovementDebug.captureBeforeLiving(this);
-        super.livingTick();
+        try {
+            super.livingTick();
+        } finally {
+            this.moveMathCancelled = false;
+        }
         SneakMovementDebug.captureAfterLiving(this, this.getOffGroundSpeed());
 
         if (this.onGround && this.abilities.isFlying && !this.mc.playerController.isSpectatorMode()) {

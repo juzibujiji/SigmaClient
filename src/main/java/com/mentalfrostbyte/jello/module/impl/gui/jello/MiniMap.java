@@ -135,6 +135,10 @@ public class MiniMap extends Module {
             if (this.field23704 != null) {
                 if (!Minecraft.getInstance().gameSettings.showDebugInfo) {
                     if (!Minecraft.getInstance().gameSettings.hideGUI) {
+                        int cinemaTop = Math.round(CinematicShader.getActiveBarHeight());
+                        if (cinemaTop > 0 && event.getYOffset() < 99 + cinemaTop) {
+                            event.setYOffset(99 + cinemaTop);
+                        }
                         ByteBuffer var4 = this.field23704;
                         int yOffset = event.getYOffset();
                         int field23709 = 150;

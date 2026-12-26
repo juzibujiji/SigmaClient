@@ -319,10 +319,20 @@ public final class MainWindow implements AutoCloseable {
     }
 
     private void onWindowSizeUpdate(long windowPointer, int windowWidthIn, int windowHeightIn) {
+        if (windowPointer != this.handle || windowWidthIn <= 0 || windowHeightIn <= 0) {
+            return;
+        }
+        int prevW = this.width;
+        int prevH = this.height;
         this.width = windowWidthIn;
         this.height = windowHeightIn;
+        if (prevW == windowWidthIn && prevH == windowHeightIn) {
+            return;
+        }
         try {
-            Client.getInstance().guiManager.onResize();
+            if (Client.getInstance().guiManager != null) {
+                Client.getInstance().guiManager.onResize();
+            }
         } catch (JsonParseException e) {
             throw new RuntimeException(e);
         }
@@ -331,6 +341,12 @@ public final class MainWindow implements AutoCloseable {
     private void onWindowFocusUpdate(long windowPointer, boolean hasFocus) {
         if (windowPointer == this.handle) {
             this.mc.setGameFocused(hasFocus);
+            if (!hasFocus) {
+                try {
+                    com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.JelloWebManager.onMinecraftWindowFocusLost();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 

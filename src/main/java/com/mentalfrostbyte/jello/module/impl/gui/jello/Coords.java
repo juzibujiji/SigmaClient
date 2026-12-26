@@ -52,7 +52,12 @@ public class Coords extends Module {
             String coordinatesText = String.format("%.0f %.0f %.0f", mc.player.getPosX(), mc.player.getPosY(), mc.player.getPosZ());
 
             float textX = 85;
-            int textY = event.getYOffset();
+            int cinemaShift = Math.round(CinematicShader.getActiveBarHeight());
+            int textY = Math.max(cinemaShift > 0 ? 99 + cinemaShift : 0, event.getYOffset());
+            if (cinemaShift > 0 && mc.getMainWindow() != null) {
+                int maxSafeY = Math.max(24, mc.getMainWindow().getHeight() - cinemaShift - 30);
+                textY = Math.min(textY, maxSafeY);
+            }
             float maxTextWidth = 150;
             float textWidth = (float) ResourceRegistry.JelloLightFont18.getWidth(coordinatesText);
             float scaleFactor = Math.min(1.0F, maxTextWidth / textWidth);

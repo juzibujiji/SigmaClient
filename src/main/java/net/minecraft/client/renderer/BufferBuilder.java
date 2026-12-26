@@ -308,7 +308,7 @@ public class BufferBuilder extends DefaultColorVertexBuilder implements IVertexC
             this.vertexFormatIndex = 0;
             ((Buffer)this.byteBuffer).clear();
 
-            if (Config.isShaders())
+            if (Config.isShaders() || (net.optifine.shaders.Shaders.keepShaderVertexLayoutActive() && this.vertexFormat == DefaultVertexFormats.BLOCK))
             {
                 SVertexBuilder.endSetVertexFormat(this);
             }
@@ -421,7 +421,7 @@ public class BufferBuilder extends DefaultColorVertexBuilder implements IVertexC
             ++this.vertexCount;
             this.growBuffer();
 
-            if (Config.isShaders())
+            if (Config.isShaders() || (net.optifine.shaders.Shaders.keepShaderVertexLayoutActive() && this.vertexFormat == DefaultVertexFormats.BLOCK))
             {
                 SVertexBuilder.endAddVertex(this);
             }

@@ -115,11 +115,15 @@ import java.awt.image.BufferedImage;
 
 import java.io.*;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLConnection;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -128,6 +132,130 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 
 public class MusicManager extends Manager implements MinecraftUtil {
+    public enum LyricsDisplayMode {
+        OFF(false, false, false, "Off"),
+        BOTTOM_LEFT(true, false, false, "Bottom"),
+        BOTTOM_LEFT_TL(true, false, true, "Bottom · TL"),
+        CENTER(false, true, false, "Center"),
+        CENTER_TL(false, true, true, "Center · TL");
+
+        private final boolean bottomLeft;
+        private final boolean center;
+        private final boolean translation;
+        private final String shortLabel;
+
+        LyricsDisplayMode(boolean bottomLeft, boolean center, boolean translation, String shortLabel) {
+            this.bottomLeft = bottomLeft;
+            this.center = center;
+            this.translation = translation;
+            this.shortLabel = shortLabel;
+        }
+
+        public boolean isBottomLeft() {
+            return this.bottomLeft;
+        }
+
+        public boolean isCenter() {
+            return this.center;
+        }
+
+        public boolean isTranslationEnabled() {
+            return this.translation;
+        }
+
+        public String shortLabel() {
+            return this.shortLabel;
+        }
+
+        public LyricsDisplayMode next() {
+            return switch (this) {
+                case OFF -> BOTTOM_LEFT;
+                case BOTTOM_LEFT -> BOTTOM_LEFT_TL;
+                case BOTTOM_LEFT_TL -> CENTER;
+                case CENTER -> CENTER_TL;
+                case CENTER_TL -> OFF;
+            };
+        }
+
+        public static LyricsDisplayMode fromConfig(String value, Boolean legacyShowTranslation) {
+            boolean tl = legacyShowTranslation == null || legacyShowTranslation;
+            if (value != null) {
+                String normalized = value.trim();
+                for (LyricsDisplayMode mode : values()) {
+                    if (mode.name().equalsIgnoreCase(normalized)) {
+                        if (legacyShowTranslation != null) {
+                            if (mode == BOTTOM_LEFT && tl) {
+                                return BOTTOM_LEFT_TL;
+                            }
+                            if (mode == CENTER && tl) {
+                                return CENTER_TL;
+                            }
+                        }
+                        return mode;
+                    }
+                }
+                if ("LOWER_CENTER".equalsIgnoreCase(normalized)) {
+                    return tl ? CENTER_TL : CENTER;
+                }
+            }
+            return tl ? BOTTOM_LEFT_TL : BOTTOM_LEFT;
+        }
+
+        public static LyricsDisplayMode fromString(String value) {
+            return fromConfig(value, null);
+        }
+    }
+
+    private static volatile boolean cinemaHandleResolved = false;
+    private static volatile MethodHandle cinemaBarHeightHandle = null;
+    private static volatile MethodHandle cinemaHideHudHandle = null;
+
+    private static void ensureCinemaHandles() {
+        if (!cinemaHandleResolved) {
+            cinemaHandleResolved = true;
+            try {
+                Class<?> cls = Class.forName("com.mentalfrostbyte.jello.module.impl.gui.jello.CinematicShader");
+                cinemaBarHeightHandle = MethodHandles.publicLookup().findStatic(
+                        cls, "getActiveBarHeight", MethodType.methodType(float.class));
+                try {
+                    cinemaHideHudHandle = MethodHandles.publicLookup().findStatic(
+                            cls, "shouldHideVanillaHud", MethodType.methodType(boolean.class));
+                } catch (Throwable ignored) {
+                    cinemaHideHudHandle = null;
+                }
+            } catch (Throwable ignored) {
+                cinemaBarHeightHandle = null;
+                cinemaHideHudHandle = null;
+            }
+        }
+    }
+
+    private static float queryCinemaBarHeight() {
+        ensureCinemaHandles();
+        MethodHandle mh = cinemaBarHeightHandle;
+        if (mh != null) {
+            try {
+                float h = (float) mh.invokeExact();
+                return Float.isFinite(h) && h > 0.0F ? h : 0.0F;
+            } catch (Throwable ignored) {
+                return 0.0F;
+            }
+        }
+        return 0.0F;
+    }
+
+    private static boolean queryCinemaHideVanillaHud() {
+        ensureCinemaHandles();
+        MethodHandle mh = cinemaHideHudHandle;
+        if (mh != null) {
+            try {
+                return (boolean) mh.invokeExact();
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
     // Use a neutral pink fallback instead of green when artwork color extraction fails.
     private static final int DEFAULT_COVER_ACCENT_COLOR = 0xFFFF85C2;
     private static final int COVER_CONNECT_TIMEOUT_MS = 3000;
@@ -224,6 +352,8 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
     private boolean spectrum = true;
 
+    private LyricsDisplayMode lyricsDisplayMode = LyricsDisplayMode.BOTTOM_LEFT_TL;
+
     private AudioRepeatMode repeat = AudioRepeatMode.REPEAT;
 
     private boolean finished = false;
@@ -234,16 +364,25 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
     private double field32170 = 0.0;
 
-    private List<LrcParser.LyricLine> currentLyrics = new ArrayList<>();
+    private volatile List<LrcParser.LyricLine> currentLyrics = new ArrayList<>();
 
     // YRC 逐词歌词数据（非空时优先使用逐词高亮，为空时回退到 LRC 行级高亮）
-    private List<YrcParser.YrcLine> currentYrcLyrics = null;
+    private volatile List<YrcParser.YrcLine> currentYrcLyrics = null;
 
     // QQ QRC 异步获取的"代际"号：每次切歌递增，异步结果回来时比对，
     // 号过期则丢弃，避免上一首歌的 QRC 贴到当前歌上。
     private final AtomicInteger lyricsGeneration = new AtomicInteger();
 
-    private long currentPositionMs = 0;
+    private volatile long currentPositionMs = 0;
+
+    private volatile long lastPlayingTimestampMs = 0L;
+
+    // Center context scrolling lyrics animation state
+    private List<LrcParser.LyricLine> scrollTrackLinesRef = null;
+    private int scrollTargetIndex = -1;
+    private float scrollAnimFromIndex = 0.0F;
+    private float scrollCurrentIndex = 0.0F;
+    private long scrollAnimStartMs = 0L;
 
     // 歌词高亮插值动画状态
     private float smoothedLyricProgress = 0.0f;
@@ -266,6 +405,9 @@ public class MusicManager extends Manager implements MinecraftUtil {
     // C. 逐词前缀宽度缓存：逐词行/字号/字体不变时复用累计宽度数组，避免每帧拼串+测量
     private String cachedYrcPrefixKey = null;
     private float[] cachedYrcPrefixWidths = null;
+    private final float[][] cachedCenterPrefixMatrix = new float[2][];
+    private final String[] cachedCenterPrefixKeys = new String[2];
+    private int cachedCenterPrefixSlot = 0;
 
     private volatile long mp3SeekTargetSec = -1;
 
@@ -332,6 +474,8 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
         jsonObject.addProperty("repeat", this.repeat.type);
 
+        jsonObject.addProperty("lyricsDisplayMode", this.lyricsDisplayMode.name());
+
         Client.getInstance().config.add("music", jsonObject);
 
     }
@@ -368,10 +512,54 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
                 }
 
+                String rawMode = (jsonObject.has("lyricsDisplayMode") && !jsonObject.get("lyricsDisplayMode").isJsonNull())
+                        ? jsonObject.get("lyricsDisplayMode").getAsString()
+                        : null;
+                Boolean legacyTl = (jsonObject.has("showLyricsTranslation") && !jsonObject.get("showLyricsTranslation").isJsonNull())
+                        ? jsonObject.get("showLyricsTranslation").getAsBoolean()
+                        : null;
+                if (rawMode != null || legacyTl != null) {
+                    this.lyricsDisplayMode = LyricsDisplayMode.fromConfig(rawMode, legacyTl);
+                }
+
             }
 
         }
 
+    }
+
+    public LyricsDisplayMode getLyricsDisplayMode() {
+        return this.lyricsDisplayMode;
+    }
+
+    public void setLyricsDisplayMode(LyricsDisplayMode mode) {
+        this.lyricsDisplayMode = mode != null ? mode : LyricsDisplayMode.BOTTOM_LEFT_TL;
+        this.saveMusicSettings();
+    }
+
+    public LyricsDisplayMode cycleLyricsDisplayMode() {
+        this.lyricsDisplayMode = this.lyricsDisplayMode.next();
+        this.saveMusicSettings();
+        return this.lyricsDisplayMode;
+    }
+
+    public boolean isShowLyricsTranslation() {
+        return this.lyricsDisplayMode.isTranslationEnabled();
+    }
+
+    /** Returns true if the currently loaded song has at least one translated lyric line. */
+    public boolean hasLoadedLyricsTranslations() {
+        List<LrcParser.LyricLine> lines = this.currentLyrics;
+        if (lines == null || lines.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < lines.size(); i++) {
+            LrcParser.LyricLine line = lines.get(i);
+            if (line != null && line.hasTranslation()) {
+                return true;
+            }
+        }
+        return false;
     }
 
 
@@ -426,6 +614,28 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
             }
 
+            if (this.playing) {
+                this.lastPlayingTimestampMs = System.currentTimeMillis();
+            }
+
+            if (!mc.gameSettings.hideGUI
+                    && this.lyricsDisplayMode.isCenter()
+                    && this.getLowerCenterPlaybackAlpha() > 0.01F) {
+                float cinemaBarH = queryCinemaBarHeight();
+                RenderSystem.enableBlend();
+                RenderSystem.defaultBlendFunc();
+                RenderSystem.alphaFunc(519, 0.0F);
+                try {
+                    this.renderLowerCenterSubtitles(cinemaBarH);
+                } finally {
+                    RenderSystem.alphaFunc(518, 0.1F);
+                    RenderSystem.defaultBlendFunc();
+                    GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+                    RenderSystem.color4f(1.0f, 1.0f, 1.0f, 1.0f);
+                    RenderSystem.clearCurrentColor();
+                }
+            }
+
         }
 
     }
@@ -447,68 +657,74 @@ public class MusicManager extends Manager implements MinecraftUtil {
     @EventTarget
 
     public void onRender2D(EventRender2DCustom event) {
+        if (this.playing) {
+            this.lastPlayingTimestampMs = System.currentTimeMillis();
+        }
 
-        if (this.playing && !this.visualizerData.isEmpty() && this.spectrum) {
-
-            // The spectrum HUD draws exclusively through GlStateManager-consistent
-            // paths (RenderUtil + SkijaFontRenderer via SafeTextureUploader/drawImage).
+        boolean shouldRenderSpectrum = this.playing && !this.visualizerData.isEmpty() && this.spectrum;
+        if (shouldRenderSpectrum) {
+            float cinemaBarH = queryCinemaBarHeight();
             try {
-
-                this.renderSpectrum();
-
+                this.renderSpectrum(cinemaBarH);
             } finally {
-
                 // Leave a known-good, shadow-consistent state for the rest of the GUI,
                 // mirroring IngameGui.renderIngameGui's own post-event reset.
                 RenderSystem.defaultBlendFunc();
-
                 GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-
                 RenderSystem.color4f(1.0f, 1.0f, 1.0f, 1.0f);
-
                 RenderSystem.clearCurrentColor();
-
             }
-
         }
-
     }
 
 
 
-    private void renderSpectrum() {
+    private void renderSpectrum(float cinemaBarH) {
         if (!this.visualizerData.isEmpty()) {
             // Guard: only render artwork-driven HUD effects when both textures are fully ready.
             if (this.hasReadySongArtwork()) {
                 if (!this.amplitudes.isEmpty()) {
-                    int accentColor = this.getDynamicCoverColor();
+                    float barShift = cinemaBarH > 0.5F ? cinemaBarH : 0.0F;
+                    float winW = (float) mc.getMainWindow().getWidth();
+                    float winH = (float) mc.getMainWindow().getHeight();
+                    float baseBottomY = winH - barShift;
+
                     float maxWidth = 114.0F;
-                    float width = (float) Math.ceil((float) mc.getMainWindow().getWidth() / maxWidth);
+                    float width = (float) Math.ceil(winW / maxWidth);
 
                     for (int i = 0; (float) i < maxWidth; i++) {
                         float alphaValue = 1.0F - (float) (i + 1) / maxWidth;
-                        float heightRatio = (float) mc.getMainWindow().getHeight() / 1080.0F;
+                        float heightRatio = winH / 1080.0F;
                         float height = ((float) (Math.sqrt(this.amplitudes.get(i)) / 12.0) - 5.0F) * heightRatio;
-                        RenderUtil.drawRoundedRect2(
-                                (float) i * width,
-                                (float) mc.getMainWindow().getHeight() - height,
-                                width,
-                                height,
-                                RenderUtil2.applyAlpha(/*accentColor*/ClientColors.MID_GREY.getColor(), 0.2F * alphaValue)
-                        );
+                        if (height > 0.0F) {
+                            RenderUtil.drawRoundedRect2(
+                                    (float) i * width,
+                                    baseBottomY - height,
+                                    width,
+                                    height,
+                                    RenderUtil2.applyAlpha(ClientColors.MID_GREY.getColor(), 0.2F * alphaValue)
+                            );
+                        }
                     }
 
                     RenderUtil.initStencilBuffer();
 
                     for (int i = 0; (float) i < maxWidth; i++) {
-                        float heightRatio = (float) mc.getMainWindow().getHeight() / 1080.0F;
+                        float heightRatio = winH / 1080.0F;
                         float height = ((float) (Math.sqrt(this.amplitudes.get(i)) / 12.0) - 5.0F) * heightRatio;
-                        RenderUtil.drawRoundedRect2((float) i * width, (float) mc.getMainWindow().getHeight() - height, width, height, /*RenderUtil2.applyAlpha(accentColor, 0.95F)*/ClientColors.LIGHT_GREYISH_BLUE.getColor());
+                        if (height > 0.0F) {
+                            RenderUtil.drawRoundedRect2(
+                                    (float) i * width,
+                                    baseBottomY - height,
+                                    width,
+                                    height,
+                                    ClientColors.LIGHT_GREYISH_BLUE.getColor());
+                        }
                     }
 
                     RenderUtil.configureStencilTest();
                     if (this.hasReadySongArtwork()) {
-                        RenderUtil.drawImage(0.0F, 0.0F, (float) mc.getMainWindow().getWidth(), (float) mc.getMainWindow().getHeight(), this.songThumbnail, 0.4F);
+                        RenderUtil.drawImage(0.0F, -barShift, winW, winH, this.songThumbnail, 0.4F);
                         GL11.glDisable(GL11.GL_TEXTURE_2D);
                         GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
                         GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
@@ -524,39 +740,52 @@ public class MusicManager extends Manager implements MinecraftUtil {
                     }
 
                     float scale = 1.0F + (float) Math.round((float) (var9 / (double) (var16 - 1000)) * 0.14F * 75.0F) / 75.0F;
+                    float coverTopY = baseBottomY - 110.0F;
+                    float coverCenterY = baseBottomY - 55.0F;
                     GL11.glPushMatrix();
-                    GL11.glTranslated(60.0, mc.getMainWindow().getHeight() - 55, 0.0);
+                    GL11.glTranslated(60.0, coverCenterY, 0.0);
                     GL11.glScalef(scale, scale, 0.0F);
-                    GL11.glTranslated(-60.0, -(mc.getMainWindow().getHeight() - 55), 0.0);
-                    RenderUtil.drawImage(10.0F, (float) (mc.getMainWindow().getHeight() - 110), 100.0F, 100.0F, this.notificationImage);
-                    RenderUtil.drawRoundedRect(10.0F, (float) (mc.getMainWindow().getHeight() - 110), 100.0F, 100.0F, 14.0F, 0.3F);
+                    GL11.glTranslated(-60.0, -coverCenterY, 0.0);
+                    RenderUtil.drawImage(10.0F, coverTopY, 100.0F, 100.0F, this.notificationImage);
+                    RenderUtil.drawRoundedRect(10.0F, coverTopY, 100.0F, 100.0F, 14.0F, 0.3F);
                     GL11.glPopMatrix();
 
                     GL11.glDisable(GL11.GL_TEXTURE_2D);
-
                     GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
-
                     GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-
                     RenderSystem.color4f(1.0f, 1.0f, 1.0f, 1.0f);
-
-
 
                     int screenWidth = mc.getMainWindow().getWidth();
                     int screenHeight = mc.getMainWindow().getHeight();
 
                     TrackTitleParts titleParts = parseTrackTitle(this.songTitle);
-                    String lyric = this.getCurrentLyric();
+                    boolean showBottomLeftLyrics = this.lyricsDisplayMode.isBottomLeft();
+                    boolean showTl = this.lyricsDisplayMode.isTranslationEnabled();
+                    LrcParser.LyricLine activeLine = showBottomLeftLyrics ? this.getCurrentLyricLine() : null;
+                    String lyric = (activeLine != null && activeLine.content != null) ? activeLine.content : "";
+                    String secondLyric = "";
+                    boolean secondIsTranslation = false;
+                    if (showBottomLeftLyrics && !lyric.isEmpty()) {
+                        if (showTl && activeLine != null && activeLine.hasTranslation()) {
+                            secondLyric = activeLine.getTranslationText().trim();
+                            secondIsTranslation = true;
+                        } else {
+                            LrcParser.LyricLine nextLine = this.getNextLyricLine();
+                            if (nextLine != null && nextLine.content != null && !nextLine.content.isEmpty()) {
+                                secondLyric = nextLine.content;
+                            }
+                        }
+                    }
+
                     CustomFont customFont = this.getSpectrumCustomFont();
                     boolean customSpectrumFont = customFont != null && customFont.ensureSpectrumTypeface();
                     int customSpectrumColor = customSpectrumFont
                             ? customFont.getSpectrumTextColor()
                             : ClientColors.LIGHT_GREYISH_BLUE.getColor();
                     SpectrumTextLayout spectrumLayout = this.buildSpectrumTextLayout(
-                            screenWidth, screenHeight, titleParts, lyric, customSpectrumFont, customFont);
+                            screenWidth, screenHeight, barShift, titleParts, lyric, secondLyric, customSpectrumFont, customFont);
 
                     if (titleParts.artist.isEmpty()) {
-
                         drawSpectrumText(
                                 screenWidth, screenHeight,
                                 titleParts.title,
@@ -572,9 +801,7 @@ public class MusicManager extends Manager implements MinecraftUtil {
                                 ResourceRegistry.JelloLightFont18_1,
                                 ResourceRegistry.JelloLightFont18,
                                 customSpectrumFont);
-
                     } else {
-
                         drawSpectrumText(
                                 screenWidth, screenHeight,
                                 titleParts.artist,
@@ -606,69 +833,520 @@ public class MusicManager extends Manager implements MinecraftUtil {
                                 ResourceRegistry.JelloLightFont18_1,
                                 ResourceRegistry.JelloLightFont18,
                                 customSpectrumFont);
-
                     }
 
-
-
-                    // Lyrics
-
-                    if (lyric != null && !lyric.isEmpty()) {
-
+                    // Bottom-Left Lyrics: original crisp Jello spectrum font renderer (drawSpectrumPlainText)
+                    if (!lyric.isEmpty()) {
                         float fontSize = spectrumLayout.lyricSize;
-
                         float lyricY = spectrumLayout.lyricY;
-
                         float lyricX = 130.0F;
 
                         float lyricWidth = this.measureSpectrumText(
                                 screenWidth, screenHeight, lyric, fontSize, customSpectrumFont, ResourceRegistry.JelloLightFont18);
-
-                        // 逐词高亮：优先用 YRC/QRC 逐词时间精确定位高亮边界，
-                        // 累加已唱词的文本宽度 + 当前词内部插值宽度；
-                        // 无逐词数据时回退到整行线性进度。
                         float progressWidth = this.computeLyricHighlightWidth(
                                 screenWidth, screenHeight, lyric, fontSize, lyricWidth,
                                 customSpectrumFont, ResourceRegistry.JelloLightFont18);
 
-
                         int dimColor = RenderUtil2.applyAlpha(customSpectrumColor, 0.35F);
-
                         this.drawSpectrumPlainText(
                                 screenWidth, screenHeight, lyric, lyricX, lyricY, fontSize, dimColor,
                                 ResourceRegistry.JelloLightFont18, customSpectrumFont);
 
+                        RenderUtil.startScissor((int) lyricX, (int) (lyricY - 3.0F),
+                                (int) Math.ceil(lyricX + progressWidth),
+                                (int) Math.ceil(lyricY + fontSize + 6.0F), true);
+                        try {
+                            int brightColor = RenderUtil2.applyAlpha(customSpectrumColor, 0.95F);
+                            this.drawSpectrumPlainText(
+                                    screenWidth, screenHeight, lyric, lyricX, lyricY, fontSize, brightColor,
+                                    ResourceRegistry.JelloLightFont18, customSpectrumFont);
+                        } finally {
+                            RenderUtil.restoreScissor();
+                        }
 
-
-                        RenderUtil.startScissor((int) lyricX, (int) lyricY, (int) (lyricX + progressWidth),
-
-                                (int) (lyricY + fontSize), true);
-
-
-                        int brightColor = RenderUtil2.applyAlpha(customSpectrumColor, 0.95F);
-
-                        this.drawSpectrumPlainText(
-                                screenWidth, screenHeight, lyric, lyricX, lyricY, fontSize, brightColor,
-                                ResourceRegistry.JelloLightFont18, customSpectrumFont);
-
-
-
-                        RenderUtil.restoreScissor();
-
+                        if (!secondLyric.isEmpty()) {
+                            float secondAlpha = secondIsTranslation ? 0.78F : 0.44F;
+                            int secondColor = RenderUtil2.applyAlpha(customSpectrumColor, secondAlpha);
+                            this.drawSpectrumPlainText(
+                                    screenWidth, screenHeight, secondLyric, lyricX, spectrumLayout.secondLyricY,
+                                    spectrumLayout.secondLyricSize, secondColor,
+                                    ResourceRegistry.JelloLightFont14, customSpectrumFont);
+                        }
                     }
 
-
-
                     GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-
                     RenderSystem.color4f(1.0f, 1.0f, 1.0f, 1.0f);
-
                 }
-
             }
+        }
+    }
 
+    private float getLowerCenterPlaybackAlpha() {
+        if (this.playing) {
+            return 1.0F;
+        }
+        if (this.lastPlayingTimestampMs <= 0L) {
+            return 0.0F;
+        }
+        long elapsed = System.currentTimeMillis() - this.lastPlayingTimestampMs;
+        if (elapsed >= 1500L) {
+            return 0.0F;
+        }
+        if (elapsed <= 300L) {
+            return 1.0F;
+        }
+        return Math.max(0.0F, Math.min(1.0F, 1.0F - (float) (elapsed - 300L) / 1200.0F));
+    }
+
+    private float computeBottomLeftHarmonyHighlightWidth(String lyric, float fontSize, float lyricWidth) {
+        YrcParser.YrcLine line = this.getCurrentYrcLine();
+        float highlightChars = this.getYrcHighlightChars();
+        if (line != null && line.words != null && !line.words.isEmpty()
+                && highlightChars >= 0.0F
+                && lyric != null && lyric.equals(line.content)) {
+            return this.computeHarmonyWordSweepWidth(
+                    line, highlightChars, fontSize, SkijaFontRenderer.FontWeight.REGULAR, lyricWidth);
+        }
+        return lyricWidth * this.getLyricProgress() + 2.0F;
+    }
+
+    private int findActiveLyricIndex(List<LrcParser.LyricLine> lines, long currentMs) {
+        if (lines == null || lines.isEmpty()) {
+            return -1;
+        }
+        for (int i = 0; i < lines.size(); i++) {
+            LrcParser.LyricLine line = lines.get(i);
+            if (line != null && line.timestamp > currentMs) {
+                return i - 1;
+            }
+        }
+        return lines.size() - 1;
+    }
+
+    /**
+     * Cubic-bezier(0.22, 0.61, 0.36, 1.0) solver matching the HTML reference's
+     * {@code transition: transform .46s cubic-bezier(.22,.61,.36,1)}.
+     */
+    private static float cubicBezier022_061_036_1(float x) {
+        if (x <= 0.0F) {
+            return 0.0F;
+        }
+        if (x >= 1.0F) {
+            return 1.0F;
+        }
+        // Newton-Raphson solve for parameter t given x(t) with P1=(0.22, 0.61), P2=(0.36, 1.0)
+        float t = x;
+        for (int iter = 0; iter < 5; iter++) {
+            float inv = 1.0F - t;
+            float bx = 3.0F * inv * inv * t * 0.22F + 3.0F * inv * t * t * 0.36F + t * t * t;
+            float dx = 3.0F * inv * inv * 0.22F + 6.0F * inv * t * (0.36F - 0.22F) + 3.0F * t * t * (1.0F - 0.36F);
+            if (Math.abs(dx) < 1.0E-5F) {
+                break;
+            }
+            t -= (bx - x) / dx;
+            t = Math.max(0.0F, Math.min(1.0F, t));
+        }
+        float inv = 1.0F - t;
+        return 3.0F * inv * inv * t * 0.61F + 3.0F * inv * t * t * 1.0F + t * t * t;
+    }
+
+    /**
+     * Evaluates smooth top/bottom edge fade for the compact 3-line lower-center lyrics viewport
+     * so the previous, active, and next lines remain crisp and legible while outer entering/exiting
+     * lines fade cleanly without hard clipping.
+     */
+    private static float evaluateHtmlViewportMask(float normY) {
+        if (normY <= 0.0F || normY >= 1.0F) {
+            return 0.0F;
+        }
+        if (normY < 0.14F) {
+            return normY / 0.14F;
+        }
+        if (normY <= 0.86F) {
+            return 1.0F;
+        }
+        return (1.0F - normY) / 0.14F;
+    }
+
+    /**
+     * Matches an active LRC line to its corresponding YRC/QRC word-timed line, tolerating leading/trailing
+     * whitespace differences or minor punctuation normalization by checking both trimmed content equality
+     * and timestamp proximity.
+     */
+    private YrcParser.YrcLine matchYrcLineForActiveLrc(LrcParser.LyricLine lrcLine, String trimmedLrcText) {
+        List<YrcParser.YrcLine> yrcLines = this.currentYrcLyrics;
+        if (yrcLines == null || yrcLines.isEmpty() || lrcLine == null) {
+            return null;
+        }
+        YrcParser.YrcLine currentYrc = this.getCurrentYrcLine();
+        if (currentYrc != null && currentYrc.words != null && !currentYrc.words.isEmpty()) {
+            String yrcTrimmed = currentYrc.content != null ? currentYrc.content.trim() : "";
+            if (trimmedLrcText.equals(yrcTrimmed) || Math.abs(currentYrc.startTime - lrcLine.timestamp) <= 650L) {
+                return currentYrc;
+            }
+        }
+        YrcParser.YrcLine best = null;
+        long bestDiff = Long.MAX_VALUE;
+        for (int i = 0; i < yrcLines.size(); i++) {
+            YrcParser.YrcLine candidate = yrcLines.get(i);
+            if (candidate == null || candidate.words == null || candidate.words.isEmpty()) {
+                continue;
+            }
+            long diff = Math.abs(candidate.startTime - lrcLine.timestamp);
+            if (diff <= 650L && diff < bestDiff) {
+                bestDiff = diff;
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Draws a crisp 1:1 physical-pixel-aligned lyric string using the exact same HarmonyOS Sans SC
+     * {@link SkijaFontRenderer#drawHarmonyText} pipeline as JelloWeb's Add Bookmark modal
+     * ({@code Name}, {@code URL}, {@code Site name (e.g. 云·鸣潮)}), falling back to the user's CustomFont
+     * only when explicitly enabled.
+     */
+    private void drawCrispCenterLyricText(int screenW, int screenH, String text, float x, float y,
+                                          float fontSize, int color, SkijaFontRenderer.FontWeight weight,
+                                          boolean useCustomTypeface, TrueTypeFont fallback) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        if (useCustomTypeface && SkijaFontRenderer.hasCustomTypeface()) {
+            this.drawSpectrumPlainText(screenW, screenH, text, x, y, fontSize, color, fallback, true);
+            return;
+        }
+        SkijaFontRenderer.drawHarmonyText(text, x, y, fontSize, color, weight, 1.0F);
+    }
+
+    private float measureCrispCenterLyricWidth(int screenW, int screenH, String text, float fontSize,
+                                               SkijaFontRenderer.FontWeight weight,
+                                               boolean useCustomTypeface, TrueTypeFont fallback) {
+        if (text == null || text.isEmpty()) {
+            return 0.0F;
+        }
+        if (useCustomTypeface && SkijaFontRenderer.hasCustomTypeface()) {
+            return this.measureSpectrumText(screenW, screenH, text, fontSize, true, fallback);
+        }
+        return SkijaFontRenderer.getHarmonyTextWidth(text, fontSize, weight);
+    }
+
+    /**
+     * Compact, lower-anchored multi-line scrolling lyrics renderer:
+     * <ul>
+     *   <li>Uses {@link SkijaFontRenderer#drawHarmonyText} ({@code MEDIUM} for active line, {@code REGULAR} for
+     *       translations and context lines) — identical to JelloWeb's Add Bookmark inputs for razor-sharp, solid strokes.</li>
+     *   <li>Adaptive tight row spacing ({@code ~23px} single-line, {@code ~37px} bilingual only on lines that actually
+     *       have a translation) and a compact 3-line viewport seated right above the hotbar / status bars.</li>
+     *   <li>High-contrast word-by-word (YRC/QRC) karaoke highlight: muted translucent slate-grey unsung base
+     *       ({@code 0xFFC5CEDA @ 38%}) with crisp dark outline shadow vs. 100% pure bright white ({@code 0xFFFFFFFF})
+     *       sung word sweep so every single word progression stands out unmistakably.</li>
+     * </ul>
+     */
+    private void renderLowerCenterSubtitles(float cinemaBarH) {
+        List<LrcParser.LyricLine> lines = this.currentLyrics;
+        if (lines == null || lines.isEmpty()) {
+            return;
         }
 
+        float playbackAlpha = this.getLowerCenterPlaybackAlpha();
+        if (playbackAlpha <= 0.01F) {
+            return;
+        }
+
+        int screenW = mc.getMainWindow().getWidth();
+        int screenH = mc.getMainWindow().getHeight();
+        if (screenW <= 0 || screenH <= 0 || !SkijaFontRenderer.ensureInitialized(screenW, screenH)) {
+            return;
+        }
+
+        int size = lines.size();
+        long currentMs = this.currentPositionMs;
+        int activeIdx = this.findActiveLyricIndex(lines, currentMs);
+        if (activeIdx < 0) {
+            LrcParser.LyricLine first = lines.get(0);
+            if (first == null || first.timestamp - currentMs > 4500L) {
+                return;
+            }
+            activeIdx = 0;
+        }
+
+        long now = System.currentTimeMillis();
+        if (this.scrollTrackLinesRef != lines) {
+            this.scrollTrackLinesRef = lines;
+            this.scrollTargetIndex = activeIdx;
+            this.scrollAnimFromIndex = (float) activeIdx;
+            this.scrollCurrentIndex = (float) activeIdx;
+            this.scrollAnimStartMs = now;
+        } else if (activeIdx != this.scrollTargetIndex) {
+            if (Math.abs(activeIdx - this.scrollCurrentIndex) > 4.0F) {
+                this.scrollAnimFromIndex = (float) activeIdx;
+                this.scrollCurrentIndex = (float) activeIdx;
+            } else {
+                this.scrollAnimFromIndex = this.scrollCurrentIndex;
+            }
+            this.scrollTargetIndex = activeIdx;
+            this.scrollAnimStartMs = now;
+        }
+
+        float scrollT = Math.min(1.0F, Math.max(0.0F, (float) (now - this.scrollAnimStartMs) / 380.0F));
+        float scrollEase = cubicBezier022_061_036_1(scrollT);
+        this.scrollCurrentIndex = this.scrollAnimFromIndex
+                + ((float) this.scrollTargetIndex - this.scrollAnimFromIndex) * scrollEase;
+
+        boolean showTlMode = this.lyricsDisplayMode.isTranslationEnabled() && this.hasLoadedLyricsTranslations();
+        float maxLineWidth = Math.min(920.0F, Math.max(220.0F, (float) screenW * 0.70F));
+
+        // Tight, adaptive row heights so lines sit close together without huge vertical gaps
+        final float singleRowStep = 23.0F;
+        final float bilingualRowStep = 37.0F;
+
+        // Reserve only the actual vanilla HUD height (49 GUI units in Survival with health/armor bars,
+        // 25 GUI units in Creative/Spectator, 12px when HUD is hidden) so lyrics sit low near the bottom!
+        float guiScale = (float) Math.max(1.0D, mc.getMainWindow().getGuiScaleFactor());
+        float jelloScale = Math.max(0.5F, GuiManager.scaleFactor);
+        boolean hideHud = queryCinemaHideVanillaHud();
+        boolean drawsSurvivalBars = mc.player != null && mc.playerController != null && mc.playerController.shouldDrawHUD();
+        float vanillaHudGuiUnits = drawsSurvivalBars ? 50.0F : (mc.world != null ? 26.0F : 16.0F);
+        float hudReservedPx = (vanillaHudGuiUnits * guiScale) / jelloScale;
+        float bottomSafeY = (float) screenH - (hideHud ? Math.max(12.0F, cinemaBarH + 6.0F) : (hudReservedPx + cinemaBarH + 4.0F));
+
+        // Compact 3-line viewport anchored right on top of bottomSafeY (never floating up near the crosshair!)
+        float avgStep = showTlMode ? bilingualRowStep : singleRowStep;
+        float viewportH = avgStep * 3.15F;
+        float trackCenterY = bottomSafeY - viewportH * 0.48F;
+        float viewportTop = trackCenterY - viewportH * 0.5F;
+
+        CustomFont customFont = this.getSpectrumCustomFont();
+        boolean useCustomTypeface = customFont != null && customFont.ensureSpectrumTypeface();
+
+        int centerSlot = Math.max(0, Math.min(size - 1, Math.round(this.scrollCurrentIndex)));
+        int visibleRadius = 3;
+        int minIdx = Math.max(0, centerSlot - visibleRadius);
+        int maxIdx = Math.min(size - 1, centerSlot + visibleRadius);
+
+        // Compute adaptive cumulative Y offsets around scrollCurrentIndex so rows without translations never leave empty gaps
+        int baseFloor = Math.max(0, Math.min(size - 1, (int) Math.floor(this.scrollCurrentIndex)));
+        float baseFrac = this.scrollCurrentIndex - (float) baseFloor;
+
+        float[] relOffset = new float[maxIdx - minIdx + 1];
+        int anchorLocal = Math.max(0, Math.min(relOffset.length - 1, baseFloor - minIdx));
+        relOffset[anchorLocal] = 0.0F;
+        for (int idx = baseFloor + 1; idx <= maxIdx; idx++) {
+            LrcParser.LyricLine prevL = lines.get(idx - 1);
+            LrcParser.LyricLine curL = lines.get(idx);
+            boolean prevTl = showTlMode && prevL != null && prevL.hasTranslation() && !prevL.getTranslationText().trim().isEmpty();
+            boolean curTl = showTlMode && curL != null && curL.hasTranslation() && !curL.getTranslationText().trim().isEmpty();
+            float step = ((prevTl ? bilingualRowStep : singleRowStep) + (curTl ? bilingualRowStep : singleRowStep)) * 0.5F;
+            relOffset[idx - minIdx] = relOffset[idx - 1 - minIdx] + step;
+        }
+        for (int idx = baseFloor - 1; idx >= minIdx; idx--) {
+            LrcParser.LyricLine nextL = lines.get(idx + 1);
+            LrcParser.LyricLine curL = lines.get(idx);
+            boolean nextTl = showTlMode && nextL != null && nextL.hasTranslation() && !nextL.getTranslationText().trim().isEmpty();
+            boolean curTl = showTlMode && curL != null && curL.hasTranslation() && !curL.getTranslationText().trim().isEmpty();
+            float step = ((nextTl ? bilingualRowStep : singleRowStep) + (curTl ? bilingualRowStep : singleRowStep)) * 0.5F;
+            relOffset[idx - minIdx] = relOffset[idx + 1 - minIdx] - step;
+        }
+        float interpShift = 0.0F;
+        if (baseFrac > 0.0001F && baseFloor + 1 <= maxIdx) {
+            interpShift = relOffset[baseFloor + 1 - minIdx] * baseFrac;
+        }
+
+        RenderUtil.startScissor(
+                (int) Math.floor(((float) screenW - maxLineWidth - 28.0F) * 0.5F),
+                (int) Math.floor(viewportTop),
+                (int) Math.ceil(((float) screenW + maxLineWidth + 28.0F) * 0.5F),
+                (int) Math.ceil(viewportTop + viewportH),
+                true);
+        try {
+            for (int i = minIdx; i <= maxIdx; i++) {
+                LrcParser.LyricLine line = lines.get(i);
+                if (line == null || line.content == null) {
+                    continue;
+                }
+                String text = line.content.trim();
+                if (text.isEmpty()) {
+                    continue;
+                }
+
+                float rowCenterY = trackCenterY + (relOffset[i - minIdx] - interpShift);
+                float normY = (rowCenterY - viewportTop) / Math.max(1.0F, viewportH);
+                float maskAlpha = evaluateHtmlViewportMask(normY);
+                if (maskAlpha <= 0.015F) {
+                    continue;
+                }
+
+                int tierDist = Math.abs(i - activeIdx);
+                boolean isCurrent = (i == activeIdx);
+                boolean isNear = !isCurrent && tierDist == 1;
+
+                float tierOpacity = isCurrent ? 1.0F : (isNear ? 0.62F : 0.28F);
+                float finalRowAlpha = tierOpacity * maskAlpha * playbackAlpha;
+                if (finalRowAlpha <= 0.015F) {
+                    continue;
+                }
+
+                SkijaFontRenderer.FontWeight primaryWeight = isCurrent
+                        ? SkijaFontRenderer.FontWeight.MEDIUM
+                        : SkijaFontRenderer.FontWeight.REGULAR;
+                float primarySize = isCurrent ? 17.5F : (isNear ? 14.0F : 13.0F);
+                TrueTypeFont primaryFallback = isCurrent
+                        ? ResourceRegistry.JelloMediumFont20
+                        : ResourceRegistry.JelloLightFont14;
+
+                float primaryWidth = this.measureCrispCenterLyricWidth(
+                        screenW, screenH, text, primarySize, primaryWeight, useCustomTypeface, primaryFallback);
+                if (primaryWidth > maxLineWidth && primaryWidth > 1.0F) {
+                    primarySize = Math.max(11.5F, Math.round((primarySize * maxLineWidth / primaryWidth) * 2.0F) * 0.5F);
+                    primaryWidth = this.measureCrispCenterLyricWidth(
+                            screenW, screenH, text, primarySize, primaryWeight, useCustomTypeface, primaryFallback);
+                }
+
+                boolean hasTrans = showTlMode && line.hasTranslation();
+                String transText = hasTrans ? line.getTranslationText().trim() : "";
+                if (transText.isEmpty()) {
+                    hasTrans = false;
+                }
+
+                float transSize = isCurrent ? 13.0F : 11.5F;
+                float transWidth = 0.0F;
+                if (hasTrans) {
+                    transWidth = this.measureCrispCenterLyricWidth(
+                            screenW, screenH, transText, transSize, SkijaFontRenderer.FontWeight.REGULAR,
+                            useCustomTypeface, ResourceRegistry.JelloLightFont14);
+                    if (transWidth > maxLineWidth && transWidth > 1.0F) {
+                        transSize = Math.max(10.5F, Math.round((transSize * maxLineWidth / transWidth) * 2.0F) * 0.5F);
+                        transWidth = this.measureCrispCenterLyricWidth(
+                                screenW, screenH, transText, transSize, SkijaFontRenderer.FontWeight.REGULAR,
+                                useCustomTypeface, ResourceRegistry.JelloLightFont14);
+                    }
+                }
+
+                float gap = hasTrans ? 2.0F : 0.0F;
+                float totalH = hasTrans ? (primarySize + gap + transSize) : primarySize;
+                float primaryX = ((float) screenW - primaryWidth) * 0.5F;
+                float primaryY = rowCenterY - totalH * 0.5F;
+
+                if (isCurrent) {
+                    YrcParser.YrcLine matchedYrc = this.matchYrcLineForActiveLrc(line, text);
+                    float highlightChars = (matchedYrc != null) ? this.getYrcHighlightCharsForLine(matchedYrc) : -1.0F;
+                    float sweepWidth;
+                    if (matchedYrc != null && highlightChars >= 0.0F) {
+                        if (useCustomTypeface && SkijaFontRenderer.hasCustomTypeface()) {
+                            sweepWidth = this.computeLyricHighlightWidth(
+                                    screenW, screenH, text, primarySize, primaryWidth, true, primaryFallback);
+                        } else {
+                            sweepWidth = this.computeHarmonyWordSweepWidth(
+                                    matchedYrc, highlightChars, primarySize, primaryWeight, primaryWidth);
+                        }
+                    } else {
+                        sweepWidth = primaryWidth * this.getLyricProgress();
+                    }
+
+                    // Crisp dark contrast shadow behind current line so both unsung & sung words pop over bright sky/snow
+                    int activeShadow = RenderUtil2.applyAlpha(0xFF070A10, Math.min(1.0F, 0.62F * maskAlpha * playbackAlpha));
+                    this.drawCrispCenterLyricText(
+                            screenW, screenH, text, primaryX + 0.8F, primaryY + 0.9F, primarySize,
+                            activeShadow, primaryWeight, useCustomTypeface, primaryFallback);
+
+                    // Unsung base: subdued cool slate-grey at 38% alpha (high contrast against 100% pure white sung sweep!)
+                    int unsungBaseCol = RenderUtil2.applyAlpha(0xFFB8C4D4, 0.38F * maskAlpha * playbackAlpha);
+                    this.drawCrispCenterLyricText(
+                            screenW, screenH, text, primaryX, primaryY, primarySize,
+                            unsungBaseCol, primaryWeight, useCustomTypeface, primaryFallback);
+
+                    if (sweepWidth > 0.4F) {
+                        int clipRight = (int) Math.ceil(primaryX + Math.min(primaryWidth + 4.0F, sweepWidth));
+                        RenderUtil.startScissor(
+                                (int) Math.floor(primaryX - 2.0F),
+                                (int) Math.floor(primaryY - 4.0F),
+                                clipRight,
+                                (int) Math.ceil(primaryY + primarySize + 8.0F),
+                                true);
+                        try {
+                            // Sung word-by-word fill: 100% crisp pure white!
+                            int sungFillCol = RenderUtil2.applyAlpha(0xFFFFFFFF, Math.min(1.0F, maskAlpha * playbackAlpha));
+                            this.drawCrispCenterLyricText(
+                                    screenW, screenH, text, primaryX, primaryY, primarySize,
+                                    sungFillCol, primaryWeight, useCustomTypeface, primaryFallback);
+                        } finally {
+                            RenderUtil.restoreScissor();
+                        }
+                    }
+                } else {
+                    int ctxShadow = RenderUtil2.applyAlpha(0xFF070A10, 0.46F * finalRowAlpha);
+                    this.drawCrispCenterLyricText(
+                            screenW, screenH, text, primaryX + 0.75F, primaryY + 0.85F, primarySize,
+                            ctxShadow, primaryWeight, useCustomTypeface, primaryFallback);
+
+                    int contextRgb = isNear ? 0xFFE6ECF5 : 0xFFD0D8E5;
+                    this.drawCrispCenterLyricText(
+                            screenW, screenH, text, primaryX, primaryY, primarySize,
+                            RenderUtil2.applyAlpha(contextRgb, Math.min(1.0F, finalRowAlpha)),
+                            primaryWeight, useCustomTypeface, primaryFallback);
+                }
+
+                if (hasTrans) {
+                    float transX = ((float) screenW - transWidth) * 0.5F;
+                    float transY = primaryY + primarySize + gap;
+                    float transAlpha = (isCurrent ? 0.88F : (isNear ? 0.82F : 0.72F)) * finalRowAlpha;
+                    int transShadow = RenderUtil2.applyAlpha(0xFF070A10, 0.52F * transAlpha);
+                    this.drawCrispCenterLyricText(
+                            screenW, screenH, transText, transX + 0.75F, transY + 0.85F, transSize,
+                            transShadow, SkijaFontRenderer.FontWeight.REGULAR,
+                            useCustomTypeface, ResourceRegistry.JelloLightFont14);
+                    int transRgb = isCurrent ? 0xFFF1F5FA : 0xFFDCE3EE;
+                    this.drawCrispCenterLyricText(
+                            screenW, screenH, transText, transX, transY, transSize,
+                            RenderUtil2.applyAlpha(transRgb, Math.min(1.0F, transAlpha)),
+                            SkijaFontRenderer.FontWeight.REGULAR,
+                            useCustomTypeface, ResourceRegistry.JelloLightFont14);
+                }
+            }
+        } finally {
+            RenderUtil.restoreScissor();
+        }
+    }
+
+    private float computeHarmonyWordSweepWidth(YrcParser.YrcLine line, float highlightChars,
+                                               float fontSize, SkijaFontRenderer.FontWeight weight,
+                                               float totalLineWidth) {
+        int wordCount = line.words.size();
+        int fullWords = (int) Math.floor(highlightChars);
+        float frac = highlightChars - fullWords;
+
+        String key = line.content + "|harmony|" + weight.name() + "|" + Math.round(fontSize * 100.0F);
+        float[] prefixWidths = null;
+        for (int s = 0; s < this.cachedCenterPrefixKeys.length; s++) {
+            if (key.equals(this.cachedCenterPrefixKeys[s]) && this.cachedCenterPrefixMatrix[s] != null) {
+                prefixWidths = this.cachedCenterPrefixMatrix[s];
+                break;
+            }
+        }
+        if (prefixWidths == null) {
+            prefixWidths = new float[wordCount + 1];
+            prefixWidths[0] = 0.0F;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < wordCount; i++) {
+                sb.append(line.words.get(i).text);
+                prefixWidths[i + 1] = SkijaFontRenderer.getHarmonyTextWidth(
+                        sb.toString(), fontSize, weight);
+            }
+            int slot = this.cachedCenterPrefixSlot;
+            this.cachedCenterPrefixKeys[slot] = key;
+            this.cachedCenterPrefixMatrix[slot] = prefixWidths;
+            this.cachedCenterPrefixSlot = (slot + 1) % this.cachedCenterPrefixKeys.length;
+        }
+
+        int idx = Math.max(0, Math.min(fullWords, wordCount));
+        float width = prefixWidths[idx];
+        if (frac > 0.0F && fullWords >= 0 && fullWords < wordCount) {
+            float wordW = prefixWidths[fullWords + 1] - prefixWidths[fullWords];
+            width += wordW * frac;
+        }
+        return Math.min(width + 2.0F, totalLineWidth + 4.0F);
     }
 
 
@@ -707,47 +1385,75 @@ public class MusicManager extends Manager implements MinecraftUtil {
         RenderUtil.drawString(fallback, x, y, text, color);
     }
 
-    private SpectrumTextLayout buildSpectrumTextLayout(int screenWidth, int screenHeight, TrackTitleParts titleParts,
-                                                       String lyric, boolean useCustomTypeface, CustomFont customFont) {
-        // 布局只依赖屏幕尺寸/歌名/歌手/歌词/字体状态；这些不变时复用上一帧结果，
-        // 省掉每帧对 fitSpectrumFontSize 的多次 Skija 文本测量（本方法最贵的部分）。
+    private SpectrumTextLayout buildSpectrumTextLayout(int screenWidth, int screenHeight, float barShift,
+                                                       TrackTitleParts titleParts, String lyric, String secondLyric,
+                                                       boolean useCustomTypeface, CustomFont customFont) {
         float scale = (useCustomTypeface && customFont != null) ? customFont.getSpectrumFontScale() : 1.0F;
         String artist = titleParts == null ? "" : titleParts.artist;
         String title = titleParts == null ? "" : titleParts.title;
-        String key = screenWidth + "x" + screenHeight + "|" + useCustomTypeface + "|" + scale
-                + "|" + artist + "" + title + "" + (lyric == null ? "" : lyric);
+        int shiftKey = Math.round(barShift * 10.0F);
+        String key = screenWidth + "x" + screenHeight + "|s" + shiftKey + "|" + useCustomTypeface + "|" + scale
+                + "|" + artist + " " + title + " " + (lyric == null ? "" : lyric)
+                + "|" + (secondLyric == null ? "" : secondLyric);
 
         if (this.cachedSpectrumLayout != null && key.equals(this.cachedSpectrumLayoutKey)) {
             return this.cachedSpectrumLayout;
         }
 
         SpectrumTextLayout layout = this.computeSpectrumTextLayout(
-                screenWidth, screenHeight, titleParts, lyric, useCustomTypeface, customFont);
+                screenWidth, screenHeight, barShift, titleParts, lyric, secondLyric, useCustomTypeface, customFont);
         this.cachedSpectrumLayout = layout;
         this.cachedSpectrumLayoutKey = key;
         return layout;
     }
 
-    private SpectrumTextLayout computeSpectrumTextLayout(int screenWidth, int screenHeight, TrackTitleParts titleParts,
-                                                       String lyric, boolean useCustomTypeface, CustomFont customFont) {
+    private SpectrumTextLayout computeSpectrumTextLayout(int screenWidth, int screenHeight, float barShift,
+                                                         TrackTitleParts titleParts, String lyric, String secondLyric,
+                                                         boolean useCustomTypeface, CustomFont customFont) {
         SpectrumTextLayout layout = new SpectrumTextLayout();
         boolean hasArtist = titleParts != null && !titleParts.artist.isEmpty();
         boolean hasLyric = lyric != null && !lyric.isEmpty();
+        boolean hasSecondLyric = hasLyric && secondLyric != null && !secondLyric.isEmpty();
+        float baseH = (float) screenHeight - barShift;
 
         if (!useCustomTypeface || customFont == null) {
             layout.artistSize = 20.0F;
             layout.titleSize = 18.0F;
-            layout.lyricSize = 20.0F;
-            layout.artistY = (float) (screenHeight - 81);
-            layout.titleY = (float) (screenHeight - (hasArtist ? 56 : 70));
-            layout.lyricY = (float) (screenHeight - 38);
+            layout.lyricSize = hasSecondLyric ? 18.0F : 20.0F;
+            layout.secondLyricSize = 14.0F;
+
+            if (!hasLyric) {
+                float coverTop = baseH - 110.0F;
+                float coverH = 100.0F;
+                if (hasArtist) {
+                    float pairHeight = layout.artistSize + 6.0F + layout.titleSize;
+                    layout.artistY = coverTop + (coverH - pairHeight) * 0.5F;
+                    layout.titleY = layout.artistY + layout.artistSize + 6.0F;
+                } else {
+                    layout.titleY = coverTop + (coverH - layout.titleSize) * 0.5F;
+                    layout.artistY = layout.titleY;
+                }
+                layout.lyricY = baseH - 38.0F;
+                layout.secondLyricY = baseH - 18.0F;
+            } else if (hasSecondLyric) {
+                layout.artistY = baseH - 102.0F;
+                layout.titleY = baseH - (hasArtist ? 78.0F : 90.0F);
+                layout.lyricY = baseH - 52.0F;
+                layout.secondLyricY = baseH - 29.0F;
+            } else {
+                layout.artistY = baseH - 81.0F;
+                layout.titleY = baseH - (hasArtist ? 56.0F : 70.0F);
+                layout.lyricY = baseH - 38.0F;
+                layout.secondLyricY = baseH - 18.0F;
+            }
             return layout;
         }
 
         float scale = customFont.getSpectrumFontScale();
         layout.artistSize = this.clampSpectrumFontSize(20.0F * scale);
         layout.titleSize = this.clampSpectrumFontSize(18.0F * scale);
-        layout.lyricSize = this.clampSpectrumFontSize(20.0F * scale);
+        layout.lyricSize = this.clampSpectrumFontSize((hasSecondLyric ? 18.0F : 20.0F) * scale);
+        layout.secondLyricSize = this.clampSpectrumFontSize(14.0F * scale);
 
         float maxTextWidth = Math.max(80.0F, (float) screenWidth - 150.0F);
         if (hasArtist) {
@@ -763,16 +1469,24 @@ public class MusicManager extends Manager implements MinecraftUtil {
                     screenWidth, screenHeight, lyric, layout.lyricSize, maxTextWidth,
                     true, ResourceRegistry.JelloLightFont18);
         }
+        if (hasSecondLyric) {
+            layout.secondLyricSize = this.fitSpectrumFontSize(
+                    screenWidth, screenHeight, secondLyric, layout.secondLyricSize, maxTextWidth,
+                    true, ResourceRegistry.JelloLightFont14);
+        }
 
-        float gap = Math.max(4.0F, Math.min(9.0F, 5.0F * scale));
-        float topLimit = (float) screenHeight - 106.0F;
-        float bottomLimit = (float) screenHeight - 14.0F;
+        float gap = Math.max(3.5F, Math.min(8.0F, 4.5F * scale));
+        float topLimit = baseH - 108.0F;
+        float bottomLimit = baseH - 12.0F;
         float totalHeight = layout.titleSize;
         if (hasArtist) {
             totalHeight += gap + layout.artistSize;
         }
         if (hasLyric) {
             totalHeight += gap + layout.lyricSize;
+        }
+        if (hasSecondLyric) {
+            totalHeight += Math.max(2.5F, gap * 0.75F) + layout.secondLyricSize;
         }
 
         float verticalBudget = Math.max(42.0F, bottomLimit - topLimit);
@@ -781,21 +1495,32 @@ public class MusicManager extends Manager implements MinecraftUtil {
             layout.artistSize = Math.max(10.0F, layout.artistSize * fit);
             layout.titleSize = Math.max(10.0F, layout.titleSize * fit);
             layout.lyricSize = Math.max(10.0F, layout.lyricSize * fit);
-            gap = Math.max(3.0F, gap * fit);
+            layout.secondLyricSize = Math.max(9.5F, layout.secondLyricSize * fit);
+            gap = Math.max(2.5F, gap * fit);
         }
 
         if (hasLyric) {
-            layout.lyricY = bottomLimit - layout.lyricSize;
+            if (hasSecondLyric) {
+                float subGap = Math.max(2.5F, gap * 0.75F);
+                layout.secondLyricY = bottomLimit - layout.secondLyricSize;
+                layout.lyricY = layout.secondLyricY - subGap - layout.lyricSize;
+            } else {
+                layout.lyricY = bottomLimit - layout.lyricSize;
+                layout.secondLyricY = bottomLimit;
+            }
             layout.titleY = layout.lyricY - gap - layout.titleSize;
             layout.artistY = hasArtist ? layout.titleY - gap - layout.artistSize : layout.titleY;
         } else if (hasArtist) {
-            layout.titleY = bottomLimit - layout.titleSize;
-            layout.artistY = layout.titleY - gap - layout.artistSize;
+            float pairHeight = layout.artistSize + gap + layout.titleSize;
+            layout.artistY = topLimit + (verticalBudget - pairHeight) * 0.5F;
+            layout.titleY = layout.artistY + layout.artistSize + gap;
             layout.lyricY = bottomLimit - layout.lyricSize;
+            layout.secondLyricY = bottomLimit;
         } else {
             layout.titleY = topLimit + (verticalBudget - layout.titleSize) * 0.5F;
             layout.artistY = layout.titleY;
             layout.lyricY = bottomLimit - layout.lyricSize;
+            layout.secondLyricY = bottomLimit;
         }
 
         float top = hasArtist ? layout.artistY : layout.titleY;
@@ -804,6 +1529,7 @@ public class MusicManager extends Manager implements MinecraftUtil {
             layout.artistY += offset;
             layout.titleY += offset;
             layout.lyricY += offset;
+            layout.secondLyricY += offset;
         }
 
         layout.titleSize = this.fitSpectrumFontSize(
@@ -818,6 +1544,11 @@ public class MusicManager extends Manager implements MinecraftUtil {
             layout.lyricSize = this.fitSpectrumFontSize(
                     screenWidth, screenHeight, lyric, layout.lyricSize, maxTextWidth,
                     true, ResourceRegistry.JelloLightFont18);
+        }
+        if (hasSecondLyric) {
+            layout.secondLyricSize = this.fitSpectrumFontSize(
+                    screenWidth, screenHeight, secondLyric, layout.secondLyricSize, maxTextWidth,
+                    true, ResourceRegistry.JelloLightFont14);
         }
 
         return layout;
@@ -987,9 +1718,11 @@ public class MusicManager extends Manager implements MinecraftUtil {
         private float artistY;
         private float titleY;
         private float lyricY;
+        private float secondLyricY;
         private float artistSize;
         private float titleSize;
         private float lyricSize;
+        private float secondLyricSize;
     }
 
     private static class TrackTitleParts {
@@ -1810,7 +2543,7 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
                                                     if (lrcFile.exists()) {
 
-                                                        this.currentLyrics = LrcParser.parse(lrcFile);
+                                                        this.currentLyrics = Collections.unmodifiableList(LrcParser.parse(lrcFile));
                                                         this.currentYrcLyrics = null;
 
                                                     } else {
@@ -1831,7 +2564,7 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
                                             } else {
 
-                                                // For Netease streams: load lyrics via API using song ID
+                                                // For Netease streams: load lyrics + bilingual translations via API using song ID
 
                                                 if (videoData.isNeteaseTrack()) {
 
@@ -1840,30 +2573,23 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
                                                     try {
 
-                                                        String lrcText = NeteaseApiSearch.getLyrics(videoData.neteaseSongId);
+                                                        NeteaseApiSearch.NeteaseLyricsResult bundle =
+                                                                NeteaseApiSearch.fetchLyricsBundle(videoData.neteaseSongId);
 
-                                                        if (lrcText != null && !lrcText.isEmpty()) {
+                                                        if (bundle != null && bundle.hasLines()) {
 
-                                                            // 检测是否为 YRC 逐词歌词格式
-                                                            if (YrcParser.isYrc(lrcText)) {
-                                                                // 解析 YRC 逐词歌词
-                                                                this.currentYrcLyrics = YrcParser.parse(lrcText);
-                                                                // 同时生成 LRC 行级歌词用于 getCurrentLyric 文本
-                                                                this.currentLyrics = new ArrayList<>();
-                                                                if (this.currentYrcLyrics != null) {
-                                                                    for (YrcParser.YrcLine yl : this.currentYrcLyrics) {
-                                                                        this.currentLyrics.add(new LrcParser.LyricLine(yl.startTime, yl.content));
-                                                                    }
-                                                                }
-                                                                System.out.println("[MusicManager] Loaded Netease YRC lyrics for song ID: " + videoData.neteaseSongId
-                                                                        + " (" + (this.currentYrcLyrics != null ? this.currentYrcLyrics.size() : 0) + " YRC lines)");
+                                                            if (bundle.hasYrc()) {
+                                                                this.currentYrcLyrics = Collections.unmodifiableList(bundle.yrcLines);
+                                                                this.currentLyrics = Collections.unmodifiableList(bundle.lines);
+                                                                System.out.println("[MusicManager] Loaded Netease YRC lyrics for song ID: "
+                                                                        + videoData.neteaseSongId + " (" + bundle.yrcLines.size() + " YRC lines)");
                                                             } else {
                                                                 // 网易云只有行级 LRC（无 yrc 逐词）：
-                                                                // 先用网易云 LRC 兜底，再异步尝试从 QQ 音乐补充 QRC 逐词歌词。
-                                                                this.currentLyrics = LrcParser.parseString(lrcText);
+                                                                // 先用带翻译的网易云 LRC 兜底，再异步尝试从 QQ 音乐补充 QRC 逐词歌词与翻译。
+                                                                this.currentLyrics = Collections.unmodifiableList(bundle.lines);
                                                                 this.currentYrcLyrics = null;
-                                                                System.out.println("[MusicManager] Loaded Netease lyrics for song ID: " + videoData.neteaseSongId
-                                                                        + " (" + (this.currentLyrics != null ? this.currentLyrics.size() : 0) + " lines), trying QQ QRC...");
+                                                                System.out.println("[MusicManager] Loaded Netease LRC lyrics for song ID: "
+                                                                        + videoData.neteaseSongId + " (" + bundle.lines.size() + " lines), trying QQ QRC...");
                                                                 this.fetchQqQrcAsync(videoData);
                                                             }
 
@@ -2597,17 +3323,13 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
 
     public void setPlaying(boolean playing) {
-
-        if (!playing && this.sourceDataLine != null) {
-
-            this.sourceDataLine.flush();
-
+        if (!playing && this.playing) {
+            this.lastPlayingTimestampMs = System.currentTimeMillis();
         }
-
-
-
+        if (!playing && this.sourceDataLine != null) {
+            this.sourceDataLine.flush();
+        }
         this.playing = playing;
-
     }
 
 
@@ -2831,12 +3553,12 @@ public class MusicManager extends Manager implements MinecraftUtil {
                     return;
                 }
 
-                String qrcText = QQMusicApi.fetchQrc(match.track.songId);
-                if (qrcText == null || !YrcParser.isQrc(qrcText)) {
+                QQMusicApi.QQLyricsResult qqBundle = QQMusicApi.fetchLyricsBundle(match.track.songId);
+                if (qqBundle == null || !qqBundle.hasQrc()) {
                     return; // 无逐词 QRC，保留网易云 LRC
                 }
 
-                List<YrcParser.YrcLine> yrc = YrcParser.parseQrc(qrcText);
+                List<YrcParser.YrcLine> yrc = qqBundle.yrcLines;
                 if (yrc == null || yrc.isEmpty()) {
                     return;
                 }
@@ -2846,14 +3568,37 @@ public class MusicManager extends Manager implements MinecraftUtil {
                     return;
                 }
 
-                // 由逐词行重建行级 LRC 文本（供 getCurrentLyric 显示）
-                List<LrcParser.LyricLine> lines = new ArrayList<>();
-                for (YrcParser.YrcLine yl : yrc) {
-                    lines.add(new LrcParser.LyricLine(yl.startTime, yl.content));
+                List<LrcParser.LyricLine> lines = qqBundle.lines;
+                if (lines == null || lines.isEmpty()) {
+                    lines = new ArrayList<>();
+                    for (YrcParser.YrcLine yl : yrc) {
+                        lines.add(new LrcParser.LyricLine(yl.startTime, yl.content));
+                    }
                 }
 
-                this.currentYrcLyrics = yrc;
-                this.currentLyrics = lines;
+                // 若 QQ 侧缺失翻译而之前网易云 LRC 已有翻译，将网易云翻译合并过来
+                boolean qqHasTrans = false;
+                for (LrcParser.LyricLine l : lines) {
+                    if (l.hasTranslation()) {
+                        qqHasTrans = true;
+                        break;
+                    }
+                }
+                List<LrcParser.LyricLine> existing = this.currentLyrics;
+                if (!qqHasTrans && existing != null && !existing.isEmpty()) {
+                    List<LrcParser.LyricLine> fallbackTrans = new ArrayList<>();
+                    for (LrcParser.LyricLine oldLine : existing) {
+                        if (oldLine != null && oldLine.hasTranslation()) {
+                            fallbackTrans.add(new LrcParser.LyricLine(oldLine.timestamp, oldLine.getTranslationText()));
+                        }
+                    }
+                    if (!fallbackTrans.isEmpty()) {
+                        LrcParser.mergeTranslations(lines, fallbackTrans);
+                    }
+                }
+
+                this.currentYrcLyrics = Collections.unmodifiableList(yrc);
+                this.currentLyrics = Collections.unmodifiableList(lines);
                 System.out.println("[MusicManager] Loaded QQ QRC lyrics for \"" + keyword
                         + "\" via mid=" + match.track.songMid
                         + " (score=" + String.format("%.2f", match.score)
@@ -2868,34 +3613,42 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
 
 
-    public String getCurrentLyric() {
-
-        if (currentLyrics == null || currentLyrics.isEmpty())
-
-            return "";
-
-        long current = this.currentPositionMs;
-
-        for (int i = 0; i < currentLyrics.size(); i++) {
-
-            if (currentLyrics.get(i).timestamp > current) {
-
-                return i > 0 ? currentLyrics.get(i - 1).content : "";
-
-            }
-
+    public LrcParser.LyricLine getCurrentLyricLine() {
+        List<LrcParser.LyricLine> lines = this.currentLyrics;
+        if (lines == null || lines.isEmpty()) {
+            return null;
         }
-
-        return currentLyrics.get(currentLyrics.size() - 1).content;
-
+        long current = this.currentPositionMs;
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).timestamp > current) {
+                return i > 0 ? lines.get(i - 1) : null;
+            }
+        }
+        return lines.get(lines.size() - 1);
     }
 
+    public LrcParser.LyricLine getNextLyricLine() {
+        List<LrcParser.LyricLine> lines = this.currentLyrics;
+        if (lines == null || lines.isEmpty()) {
+            return null;
+        }
+        long current = this.currentPositionMs;
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).timestamp > current) {
+                return i > 0 ? lines.get(i) : null;
+            }
+        }
+        return null;
+    }
 
+    public String getCurrentLyric() {
+        LrcParser.LyricLine line = this.getCurrentLyricLine();
+        return line != null && line.content != null ? line.content : "";
+    }
 
     public float getLyricProgress() {
-
-        if (currentLyrics == null || currentLyrics.isEmpty())
-
+        List<LrcParser.LyricLine> lines = this.currentLyrics;
+        if (lines == null || lines.isEmpty())
             return 0.0f;
 
         long current = this.currentPositionMs;
@@ -2903,15 +3656,15 @@ public class MusicManager extends Manager implements MinecraftUtil {
         // ===== 计算原始目标进度 =====
         float rawProgress = 0.0f;
 
-        for (int i = 0; i < currentLyrics.size(); i++) {
+        for (int i = 0; i < lines.size(); i++) {
 
-            if (currentLyrics.get(i).timestamp > current) {
+            if (lines.get(i).timestamp > current) {
 
                 if (i > 0) {
 
-                    long start = currentLyrics.get(i - 1).timestamp;
+                    long start = lines.get(i - 1).timestamp;
 
-                    long end = currentLyrics.get(i).timestamp;
+                    long end = lines.get(i).timestamp;
 
                     // 压缩时间轴：高亮在下一行开始前 500ms 就填满，
                     // 让高亮比读词快 0.5 秒，但行选择仍用真实时间避免倒退
@@ -2928,7 +3681,7 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
             }
 
-            if (i == currentLyrics.size() - 1) rawProgress = 1.0f;
+            if (i == lines.size() - 1) rawProgress = 1.0f;
 
         }
 
@@ -2965,7 +3718,8 @@ public class MusicManager extends Manager implements MinecraftUtil {
 
     /** 当前是否有可用的逐词歌词数据。 */
     public boolean hasYrcLyrics() {
-        return this.currentYrcLyrics != null && !this.currentYrcLyrics.isEmpty();
+        List<YrcParser.YrcLine> lines = this.currentYrcLyrics;
+        return lines != null && !lines.isEmpty();
     }
 
     /**
@@ -2975,11 +3729,11 @@ public class MusicManager extends Manager implements MinecraftUtil {
      * @return 当前逐词行，无数据时返回 null
      */
     public YrcParser.YrcLine getCurrentYrcLine() {
-        if (!hasYrcLyrics()) {
+        List<YrcParser.YrcLine> lines = this.currentYrcLyrics;
+        if (lines == null || lines.isEmpty()) {
             return null;
         }
         long current = this.currentPositionMs;
-        List<YrcParser.YrcLine> lines = this.currentYrcLyrics;
         for (int i = 0; i < lines.size(); i++) {
             if (lines.get(i).startTime > current) {
                 return i > 0 ? lines.get(i - 1) : lines.get(0);
@@ -2998,7 +3752,10 @@ public class MusicManager extends Manager implements MinecraftUtil {
      * @return 已高亮的"词数"（含小数），无逐词数据返回 -1
      */
     public float getYrcHighlightChars() {
-        YrcParser.YrcLine line = getCurrentYrcLine();
+        return getYrcHighlightCharsForLine(getCurrentYrcLine());
+    }
+
+    public float getYrcHighlightCharsForLine(YrcParser.YrcLine line) {
         if (line == null || line.words == null || line.words.isEmpty()) {
             return -1.0f;
         }

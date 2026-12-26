@@ -267,7 +267,7 @@ public class VboRegion
         this.bindBuffer();
         DefaultVertexFormats.BLOCK.setupBufferState(0L);
 
-        if (this.isShaders)
+        if (Config.isShaders())
         {
             ShadersRender.setupArrayPointersVbo();
         }

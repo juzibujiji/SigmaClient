@@ -115,6 +115,12 @@ public class Client implements MinecraftUtil {
         logger.info("Shutting down...");
 
         try {
+            com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.JelloWebManager.getInstance().shutdown();
+        } catch (Throwable exc) {
+            logger.warn("Error shutting down Jello Web", exc);
+        }
+
+        try {
             if (guiManager != null) {
                 guiManager.getUIConfig(config);
             }
@@ -165,6 +171,7 @@ public class Client implements MinecraftUtil {
             guiManager.useJello();
             initRPC();
             GLFW.glfwSetWindowTitle(mc.getMainWindow().getHandle(), "Jello for Sigma " + RELEASE_TARGET);
+            com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.JelloWebManager.getInstance().prewarmIfInstalledAsync();
         }
 
         moduleManager.register(clientMode);

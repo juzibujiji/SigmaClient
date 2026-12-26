@@ -254,6 +254,14 @@ public class MouseHelper {
      */
     private void cursorPosCallback(long handle, double xpos, double ypos) {
         if (handle == Minecraft.getInstance().getMainWindow().getHandle()) {
+            com.mentalfrostbyte.jello.gui.base.elements.impl.critical.Screen curJelloScreen = Client.getInstance().guiManager != null
+                    ? Client.getInstance().guiManager.getCurrentScreen()
+                    : null;
+            if (curJelloScreen instanceof com.mentalfrostbyte.jello.gui.impl.jello.ingame.JelloWebScreen webScreen
+                    && webScreen.isWebPointerLocked()) {
+                webScreen.onRawCursorMovedWhileLocked(xpos, ypos);
+                return;
+            }
             if (this.ignoreFirstMove) {
                 this.mouseX = xpos;
                 this.mouseY = ypos;

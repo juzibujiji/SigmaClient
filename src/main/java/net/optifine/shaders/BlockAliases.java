@@ -569,6 +569,40 @@ public class BlockAliases
         return blockLayerPropertes;
     }
 
+    public static final class Snapshot
+    {
+        final BlockAlias[][] aliases;
+        final boolean aliasMetadata;
+        final PropertiesOrdered layerProps;
+
+        Snapshot(BlockAlias[][] aliases, boolean aliasMetadata, PropertiesOrdered layerProps)
+        {
+            this.aliases = aliases;
+            this.aliasMetadata = aliasMetadata;
+            this.layerProps = layerProps;
+        }
+    }
+
+    public static Snapshot captureSnapshot()
+    {
+        return new Snapshot(blockAliases, hasAliasMetadata, blockLayerPropertes);
+    }
+
+    public static void restoreSnapshot(Snapshot snapshot)
+    {
+        if (snapshot == null)
+        {
+            reset();
+        }
+        else
+        {
+            blockAliases = snapshot.aliases;
+            hasAliasMetadata = snapshot.aliasMetadata;
+            blockLayerPropertes = snapshot.layerProps;
+            updateOnResourcesReloaded = false;
+        }
+    }
+
     public static void reset()
     {
         blockAliases = (BlockAlias[][])null;

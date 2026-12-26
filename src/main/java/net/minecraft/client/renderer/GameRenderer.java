@@ -9,6 +9,7 @@ import com.mentalfrostbyte.jello.event.impl.game.render.EventRenderShulker;
 import com.mentalfrostbyte.jello.managers.GuiManager;
 import com.mentalfrostbyte.jello.module.impl.combat.KillAura;
 import com.mentalfrostbyte.jello.module.impl.combat.Teams;
+import com.mentalfrostbyte.jello.module.impl.gui.jello.CinematicShader;
 import com.mentalfrostbyte.jello.module.impl.player.Blink;
 import com.mentalfrostbyte.jello.util.client.ClientMode;
 import com.mentalfrostbyte.jello.util.game.player.combat.CombatUtil;
@@ -692,7 +693,12 @@ public class GameRenderer implements IResourceManagerReloadListener, AutoCloseab
             matrixstack.scale(this.cameraZoom, this.cameraZoom, 1.0F);
         }
 
-        matrixstack.getLast().getMatrix().mul(Matrix4f.perspective(this.getFOVModifier(activeRenderInfoIn, partialTicks, useFovSetting), (float) this.mc.getMainWindow().getFramebufferWidth() / (float) this.mc.getMainWindow().getFramebufferHeight(), 0.05F, this.clipDistance));
+        int fbW = this.mc.getMainWindow().getFramebufferWidth();
+        int fbH = this.mc.getMainWindow().getFramebufferHeight();
+        float aspect = (Config.isShaders() && Shaders.isRenderingFirstPersonHand())
+                ? (float) fbW / (float) Math.max(1, fbH)
+                : CinematicShader.getWorldProjectionAspectRatio(fbW, fbH);
+        matrixstack.getLast().getMatrix().mul(Matrix4f.perspective(this.getFOVModifier(activeRenderInfoIn, partialTicks, useFovSetting), aspect, 0.05F, this.clipDistance));
         return matrixstack.getLast().getMatrix();
     }
 
@@ -745,7 +751,9 @@ public class GameRenderer implements IResourceManagerReloadListener, AutoCloseab
                 }
 
                 this.mc.getFramebuffer().bindFramebuffer(true);
+                CinematicShader.updateAndCompositeWorldFrame(true);
             } else {
+                CinematicShader.updateAndCompositeWorldFrame(false);
                 RenderSystem.viewport(0, 0, this.mc.getMainWindow().getFramebufferWidth(), this.mc.getMainWindow().getFramebufferHeight());
             }
 
@@ -781,7 +789,15 @@ public class GameRenderer implements IResourceManagerReloadListener, AutoCloseab
                     this.mc.ingameGUI.renderIngameGui(matrixstack, partialTicks);
 
                     if (this.mc.gameSettings.ofShowFps && !this.mc.gameSettings.showDebugInfo) {
-                        Config.drawFps(matrixstack);
+                        float fpsBarShift = CinematicShader.getActiveBarScaledGuiUnits();
+                        if (fpsBarShift > 0.5F) {
+                            RenderSystem.pushMatrix();
+                            RenderSystem.translatef(0.0F, fpsBarShift, 0.0F);
+                            Config.drawFps(matrixstack);
+                            RenderSystem.popMatrix();
+                        } else {
+                            Config.drawFps(matrixstack);
+                        }
                     }
 
                     if (this.mc.gameSettings.showDebugInfo) {

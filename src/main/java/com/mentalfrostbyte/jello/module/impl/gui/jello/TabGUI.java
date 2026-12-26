@@ -86,6 +86,10 @@ public class TabGUI extends Module {
     @EventTarget
     @HighestPriority
     public void onRender2DOffset(EventRender2DOffset event) {
+        int cinemaTop = Math.round(CinematicShader.getActiveBarHeight());
+        if (cinemaTop > 0 && event.getYOffset() < 99 + cinemaTop) {
+            event.setYOffset(99 + cinemaTop);
+        }
         if (this.isEnabled() && mc.player != null && mc.world != null) {
             if (!Minecraft.getInstance().gameSettings.showDebugInfo) {
                 if (!Minecraft.getInstance().gameSettings.hideGUI) {
@@ -118,7 +122,7 @@ public class TabGUI extends Module {
                         this.method16594(170, this.yOffset, this.method16593(this.field23782), 1.0F);
                     }
 
-                    event.setYOffset(this.field23771 + 10 + 99);
+                    event.setYOffset(this.yOffset + this.field23771 + 10);
                 }
             }
         }

@@ -11,18 +11,15 @@ import com.mentalfrostbyte.jello.util.client.render.SkijaFontRenderer;
 import com.mentalfrostbyte.jello.util.game.render.RenderUtil;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
-import net.minecraft.client.entity.player.AbstractClientPlayerEntity;
 import net.minecraft.client.renderer.BufferBuilder;
+import net.minecraft.client.renderer.RenderHelper;
 import net.minecraft.client.renderer.Tessellator;
-import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
-import net.minecraft.client.resources.DefaultPlayerSkin;
-import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.item.ItemStack;
-import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.MathHelper;
 import org.lwjgl.opengl.GL11;
+import org.newdawn.slick.opengl.TextureImpl;
 
 import java.awt.Color;
 import java.util.ArrayList;
@@ -166,6 +163,34 @@ public abstract class AbstractTargetHUDStyle extends RenderModule {
      */
     protected void drawRoundedHead(LivingEntity target, float x, float y, float size, float radius, float alpha, boolean hurtTint) {
         EntityHeadRenderer.drawHead(target, x, y, size, radius, alpha, hurtTint);
+    }
+
+    /**
+     * 原生 1:1 像素对齐超清装备渲染（Z 平移 -200 避开 GameRenderer 在 z=-1000 的近裁剪平面）。
+     */
+    protected void renderEquipmentItem(LivingEntity owner, ItemStack stack, float x, float y, float size) {
+        if (stack == null || stack.isEmpty() || size <= 0.0F) {
+            return;
+        }
+        float scale = size / 16.0F;
+        TextureImpl.unbind();
+        RenderSystem.pushMatrix();
+        RenderSystem.translatef(Math.round(x), Math.round(y), -200.0F);
+        RenderSystem.scalef(scale, scale, scale);
+        RenderSystem.enableDepthTest();
+        RenderSystem.depthMask(true);
+        RenderSystem.depthFunc(GL11.GL_LEQUAL);
+        GL11.glEnable(GL11.GL_NORMALIZE);
+        RenderHelper.setupGui3DDiffuseLighting();
+        mc.getItemRenderer().renderItemAndEffectIntoGUI(owner, stack, 0, 0);
+        GL11.glDisable(GL11.GL_NORMALIZE);
+        RenderHelper.disableStandardItemLighting();
+        RenderSystem.popMatrix();
+        RenderSystem.disableDepthTest();
+        RenderSystem.disableAlphaTest();
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        TextureImpl.unbind();
     }
 
     /**

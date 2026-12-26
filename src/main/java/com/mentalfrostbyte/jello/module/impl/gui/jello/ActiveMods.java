@@ -144,14 +144,15 @@ public class ActiveMods extends Module {
                 int margin = 10;
                 float scale = 1;
                 int screenWidth = Minecraft.getInstance().getMainWindow().getWidth();
-                int screenHeight = margin - 4;
+                int cinemaShift = Math.round(CinematicShader.getActiveBarHeight());
+                int screenHeight = margin - 4 + cinemaShift;
 
                 if (this.font == ResourceRegistry.JelloLightFont14) {
                     margin -= 3;
                 }
 
                 if (Minecraft.getInstance().gameSettings.showDebugInfo) {
-                    screenHeight = (int) ((double) (mc.ingameGUI.overlayDebug.debugInfoRight.size() * 9) * mc.getMainWindow().getGuiScaleFactor() + 7.0);
+                    screenHeight = (int) ((double) (mc.ingameGUI.overlayDebug.debugInfoRight.size() * 9) * mc.getMainWindow().getGuiScaleFactor() + 7.0) + cinemaShift;
                 }
 
                 int color = RenderUtil2.applyAlpha(-1, 0.95F);

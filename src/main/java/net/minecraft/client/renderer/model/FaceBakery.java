@@ -118,7 +118,9 @@ public class FaceBakery
 
     private int[] makeQuadVertexData(BlockFaceUV uvs, TextureAtlasSprite sprite, Direction orientation, float[] posDiv16, TransformationMatrix rotationIn, @Nullable BlockPartRotation partRotation, boolean shade)
     {
-        int i = Config.isShaders() ? DefaultVertexFormats.BLOCK_SHADERS_SIZE : DefaultVertexFormats.BLOCK_VANILLA_SIZE;
+        int i = (Config.isShaders() || net.optifine.shaders.Shaders.keepShaderVertexLayoutActive())
+                ? DefaultVertexFormats.BLOCK_SHADERS_SIZE
+                : DefaultVertexFormats.BLOCK_VANILLA_SIZE;
         int[] aint = new int[i];
 
         for (int j = 0; j < 4; ++j)

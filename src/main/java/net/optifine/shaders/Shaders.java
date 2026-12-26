@@ -25,6 +25,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -91,6 +92,7 @@ import net.optifine.shaders.config.PropertyDefaultTrueFalse;
 import net.optifine.shaders.config.RenderScale;
 import net.optifine.shaders.config.ScreenShaderOptions;
 import net.optifine.shaders.config.ShaderLine;
+import net.optifine.shaders.config.ShaderMacros;
 import net.optifine.shaders.config.ShaderOption;
 import net.optifine.shaders.config.ShaderOptionProfile;
 import net.optifine.shaders.config.ShaderOptionRest;
@@ -118,15 +120,7 @@ import net.optifine.util.TimedEvent;
 import net.optifine.util.WorldUtils;
 import org.apache.commons.io.IOUtils;
 import org.lwjgl.BufferUtils;
-import org.lwjgl.opengl.ARBFragmentShader;
-import org.lwjgl.opengl.ARBGeometryShader4;
-import org.lwjgl.opengl.ARBShaderObjects;
-import org.lwjgl.opengl.ARBVertexShader;
-import org.lwjgl.opengl.EXTFramebufferObject;
-import org.lwjgl.opengl.GL;
-import org.lwjgl.opengl.GL11;
-import org.lwjgl.opengl.GL32;
-import org.lwjgl.opengl.GLCapabilities;
+import org.lwjgl.opengl.*;
 
 public class Shaders
 {
@@ -527,6 +521,485 @@ public class Shaders
     public static int[] entityData = new int[32];
     public static int entityDataIndex = 0;
 
+    // ── Quick-Switch Compiled GLSL Program Cache, FBO Hot-Pool & Chunk-Bake Signature Tracker ──
+    private static final int MAX_CACHED_SHADER_PACKS = 6;
+    private static volatile boolean keepShaderVertexLayout = true;
+    private static boolean quickSwitching = false;
+    private static boolean skipInitChunkRebuild = false;
+    private static String lastBakedBlockAliasesSignature = null;
+    private static String lastBakedCustomLayersSignature = "";
+    private static boolean lastBakedCustomLayersActive = false;
+    private static boolean lastBakedOldLighting = true;
+    private static boolean lastBakedShadersFormat = false;
+    private static ClientWorld lastBakedWorld = null;
+
+    // Hot-hibernated G-Buffer & Shadow FBO pool so Shader <-> OFF toggling reuses VRAM allocations in <2ms
+    private static int hibernatedDfb = 0;
+    private static int hibernatedSfb = 0;
+    private static final int[] hibernatedDfbDepthTex = new int[3];
+    private static final int[] hibernatedDfbColorTex = new int[16];
+    private static final int[] hibernatedSfbDepthTex = new int[2];
+    private static final int[] hibernatedSfbColorTex = new int[8];
+    private static String hibernatedFboSignature = null;
+    private static String hibernatedShadowSignature = null;
+
+    public static boolean keepShaderVertexLayoutActive()
+    {
+        return keepShaderVertexLayout;
+    }
+
+    public static void setKeepShaderVertexLayout(boolean keep)
+    {
+        keepShaderVertexLayout = keep;
+    }
+
+    private static String computeActiveDfbSignature()
+    {
+        StringBuilder sb = new StringBuilder(128);
+        sb.append(renderWidth).append('x').append(renderHeight)
+                .append("|d=").append(usedDepthBuffers)
+                .append("|c=").append(usedColorBuffers)
+                .append("|draw=").append(usedDrawBuffers);
+        for (int i = 0; i < usedColorBuffers; ++i)
+        {
+            sb.append('|').append(gbuffersFormat[i]);
+        }
+        return sb.toString();
+    }
+
+    private static String computeActiveSfbSignature()
+    {
+        if (usedShadowDepthBuffers == 0)
+        {
+            return "NONE";
+        }
+        StringBuilder sb = new StringBuilder(96);
+        sb.append(shadowMapWidth).append('x').append(shadowMapHeight)
+                .append("|sd=").append(usedShadowDepthBuffers)
+                .append("|sc=").append(usedShadowColorBuffers);
+        for (int i = 0; i < usedShadowDepthBuffers; ++i)
+        {
+            sb.append('|').append(shadowFilterNearest[i] ? 'N' : 'L')
+                    .append(shadowHardwareFilteringEnabled[i] ? 'H' : 'S');
+        }
+        for (int i = 0; i < usedShadowColorBuffers; ++i)
+        {
+            sb.append('|').append(shadowColorFilterNearest[i] ? 'N' : 'L');
+        }
+        return sb.toString();
+    }
+
+    private static void destroyHibernatedFboPool()
+    {
+        if (hibernatedDfb != 0)
+        {
+            EXTFramebufferObject.glDeleteFramebuffersEXT(hibernatedDfb);
+            hibernatedDfb = 0;
+        }
+        for (int i = 0; i < hibernatedDfbDepthTex.length; ++i)
+        {
+            if (hibernatedDfbDepthTex[i] != 0)
+            {
+                GlStateManager.deleteTexture(hibernatedDfbDepthTex[i]);
+                hibernatedDfbDepthTex[i] = 0;
+            }
+        }
+        for (int i = 0; i < hibernatedDfbColorTex.length; ++i)
+        {
+            if (hibernatedDfbColorTex[i] != 0)
+            {
+                GlStateManager.deleteTexture(hibernatedDfbColorTex[i]);
+                hibernatedDfbColorTex[i] = 0;
+            }
+        }
+        hibernatedFboSignature = null;
+        destroyHibernatedShadowPool();
+    }
+
+    private static void destroyHibernatedShadowPool()
+    {
+        if (hibernatedSfb != 0)
+        {
+            EXTFramebufferObject.glDeleteFramebuffersEXT(hibernatedSfb);
+            hibernatedSfb = 0;
+        }
+        for (int i = 0; i < hibernatedSfbDepthTex.length; ++i)
+        {
+            if (hibernatedSfbDepthTex[i] != 0)
+            {
+                GlStateManager.deleteTexture(hibernatedSfbDepthTex[i]);
+                hibernatedSfbDepthTex[i] = 0;
+            }
+        }
+        for (int i = 0; i < hibernatedSfbColorTex.length; ++i)
+        {
+            if (hibernatedSfbColorTex[i] != 0)
+            {
+                GlStateManager.deleteTexture(hibernatedSfbColorTex[i]);
+                hibernatedSfbColorTex[i] = 0;
+            }
+        }
+        hibernatedShadowSignature = null;
+    }
+
+    private static void storeConfigAsync()
+    {
+        Thread saver = new Thread(() -> {
+            try
+            {
+                storeConfig();
+            }
+            catch (Exception ignored)
+            {
+            }
+        }, "Shaders-AsyncConfigSave");
+        saver.setDaemon(true);
+        saver.start();
+    }
+
+    private static final class CachedCompiledProgram
+    {
+        final int glProgramRef;
+        final String drawBufSettings;
+        final int compositeMipmapSetting;
+        final int countInstances;
+        final boolean hasGeomShader;
+        final boolean progEntityAttrib;
+        final boolean progMidTexCoordAttrib;
+        final boolean progTangentAttrib;
+        final int minUsedColorBuffers;
+        final int minUsedDepthBuffers;
+        final int minUsedShadowColorBuffers;
+        final int minUsedShadowDepthBuffers;
+        final int[] gbuffersFormatOverrides;
+        final Boolean[] gbuffersClearOverrides;
+        final Vector4f[] gbuffersClearColorOverrides;
+        final boolean[] shadowHwFilterOverrides;
+        final boolean[] shadowMipmapOverrides;
+        final boolean[] shadowNearestOverrides;
+        final boolean[] shadowColorMipmapOverrides;
+        final boolean[] shadowColorNearestOverrides;
+        final boolean centerDepthSmooth;
+        final boolean noiseTexEnabled;
+        final Integer noiseTexRes;
+        final Float sunPathRot;
+        final Float shadowInterval;
+        final Integer spShadowRes;
+        final Float shadowFov;
+        final Float shadowHalfPlane;
+        final Boolean shadowOrtho;
+        final Float shadowDistMul;
+        final Float ambientOcclusionLevel;
+        final Integer superSampleLevel;
+        final Float wetHalfLife;
+        final Float dryHalfLife;
+        final Float eyeBrightHalfLife;
+        final Float centerDepthHalfLife;
+
+        CachedCompiledProgram(
+                int glProgramRef,
+                String drawBufSettings,
+                int compositeMipmapSetting,
+                int countInstances,
+                boolean hasGeomShader,
+                boolean progEntityAttrib,
+                boolean progMidTexCoordAttrib,
+                boolean progTangentAttrib,
+                int minUsedColorBuffers,
+                int minUsedDepthBuffers,
+                int minUsedShadowColorBuffers,
+                int minUsedShadowDepthBuffers,
+                int[] gbuffersFormatOverrides,
+                Boolean[] gbuffersClearOverrides,
+                Vector4f[] gbuffersClearColorOverrides,
+                boolean[] shadowHwFilterOverrides,
+                boolean[] shadowMipmapOverrides,
+                boolean[] shadowNearestOverrides,
+                boolean[] shadowColorMipmapOverrides,
+                boolean[] shadowColorNearestOverrides,
+                boolean centerDepthSmooth,
+                boolean noiseTexEnabled,
+                Integer noiseTexRes,
+                Float sunPathRot,
+                Float shadowInterval,
+                Integer spShadowRes,
+                Float shadowFov,
+                Float shadowHalfPlane,
+                Boolean shadowOrtho,
+                Float shadowDistMul,
+                Float ambientOcclusionLevel,
+                Integer superSampleLevel,
+                Float wetHalfLife,
+                Float dryHalfLife,
+                Float eyeBrightHalfLife,
+                Float centerDepthHalfLife)
+        {
+            this.glProgramRef = glProgramRef;
+            this.drawBufSettings = drawBufSettings;
+            this.compositeMipmapSetting = compositeMipmapSetting;
+            this.countInstances = countInstances;
+            this.hasGeomShader = hasGeomShader;
+            this.progEntityAttrib = progEntityAttrib;
+            this.progMidTexCoordAttrib = progMidTexCoordAttrib;
+            this.progTangentAttrib = progTangentAttrib;
+            this.minUsedColorBuffers = minUsedColorBuffers;
+            this.minUsedDepthBuffers = minUsedDepthBuffers;
+            this.minUsedShadowColorBuffers = minUsedShadowColorBuffers;
+            this.minUsedShadowDepthBuffers = minUsedShadowDepthBuffers;
+            this.gbuffersFormatOverrides = gbuffersFormatOverrides;
+            this.gbuffersClearOverrides = gbuffersClearOverrides;
+            this.gbuffersClearColorOverrides = gbuffersClearColorOverrides;
+            this.shadowHwFilterOverrides = shadowHwFilterOverrides;
+            this.shadowMipmapOverrides = shadowMipmapOverrides;
+            this.shadowNearestOverrides = shadowNearestOverrides;
+            this.shadowColorMipmapOverrides = shadowColorMipmapOverrides;
+            this.shadowColorNearestOverrides = shadowColorNearestOverrides;
+            this.centerDepthSmooth = centerDepthSmooth;
+            this.noiseTexEnabled = noiseTexEnabled;
+            this.noiseTexRes = noiseTexRes;
+            this.sunPathRot = sunPathRot;
+            this.shadowInterval = shadowInterval;
+            this.spShadowRes = spShadowRes;
+            this.shadowFov = shadowFov;
+            this.shadowHalfPlane = shadowHalfPlane;
+            this.shadowOrtho = shadowOrtho;
+            this.shadowDistMul = shadowDistMul;
+            this.ambientOcclusionLevel = ambientOcclusionLevel;
+            this.superSampleLevel = superSampleLevel;
+            this.wetHalfLife = wetHalfLife;
+            this.dryHalfLife = dryHalfLife;
+            this.eyeBrightHalfLife = eyeBrightHalfLife;
+            this.centerDepthHalfLife = centerDepthHalfLife;
+        }
+    }
+
+    private static final class CachedPackPrograms
+    {
+        final String cacheSignature;
+        final Map<String, CachedCompiledProgram> programs = new HashMap<>();
+
+        CachedPackPrograms(String cacheSignature)
+        {
+            this.cacheSignature = cacheSignature;
+        }
+
+        void deleteAllGlPrograms()
+        {
+            Set<Integer> deleted = new HashSet<>();
+            for (CachedCompiledProgram entry : this.programs.values())
+            {
+                if (entry != null && entry.glProgramRef != 0 && deleted.add(entry.glProgramRef))
+                {
+                    ARBShaderObjects.glDeleteObjectARB(entry.glProgramRef);
+                }
+            }
+            this.programs.clear();
+        }
+    }
+
+    private static final LinkedHashMap<String, CachedPackPrograms> QUICK_PROGRAM_CACHE =
+            new LinkedHashMap<String, CachedPackPrograms>(4, 0.75F, true)
+            {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, CachedPackPrograms> eldest)
+                {
+                    if (this.size() > MAX_CACHED_SHADER_PACKS)
+                    {
+                        CachedPackPrograms evicted = eldest.getValue();
+                        if (evicted != null)
+                        {
+                            evicted.deleteAllGlPrograms();
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+            };
+
+    private static boolean isProgramRefCached(int glRef)
+    {
+        if (glRef == 0)
+        {
+            return false;
+        }
+        for (CachedPackPrograms packCache : QUICK_PROGRAM_CACHE.values())
+        {
+            for (CachedCompiledProgram prog : packCache.programs.values())
+            {
+                if (prog != null && prog.glProgramRef == glRef)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static final class CachedPackMetadata
+    {
+        final String metadataSignature;
+        final Map<String, String> packResources;
+        final Set<Integer> packDimensions;
+        final ShaderOption[] packOptions;
+        final Properties parsedShadersProperties;
+        final BlockAliases.Snapshot blockAliasesSnapshot;
+        final int[] itemAliasesSnapshot;
+        final int[] entityAliasesSnapshot;
+
+        CachedPackMetadata(
+                String metadataSignature,
+                Map<String, String> packResources,
+                Set<Integer> packDimensions,
+                ShaderOption[] packOptions,
+                Properties parsedShadersProperties,
+                BlockAliases.Snapshot blockAliasesSnapshot,
+                int[] itemAliasesSnapshot,
+                int[] entityAliasesSnapshot)
+        {
+            this.metadataSignature = metadataSignature;
+            this.packResources = packResources;
+            this.packDimensions = packDimensions;
+            this.packOptions = packOptions;
+            this.parsedShadersProperties = parsedShadersProperties;
+            this.blockAliasesSnapshot = blockAliasesSnapshot;
+            this.itemAliasesSnapshot = itemAliasesSnapshot;
+            this.entityAliasesSnapshot = entityAliasesSnapshot;
+        }
+    }
+
+    private static final LinkedHashMap<String, CachedPackMetadata> QUICK_METADATA_CACHE =
+            new LinkedHashMap<String, CachedPackMetadata>(4, 0.75F, true)
+            {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, CachedPackMetadata> eldest)
+                {
+                    return this.size() > MAX_CACHED_SHADER_PACKS;
+                }
+            };
+
+    private static String computePackMetadataSignature(String packName)
+    {
+        StringBuilder sb = new StringBuilder(192);
+        sb.append(packName).append('|');
+        File packFile = new File(shaderPacksDir, packName);
+        if (packFile.exists())
+        {
+            sb.append(packFile.lastModified()).append(':').append(packFile.length());
+        }
+        File optFile = new File(Minecraft.getInstance().gameDir, "shaderpacks/" + packName + ".txt");
+        if (optFile.exists())
+        {
+            sb.append("|opt=").append(optFile.lastModified()).append(':').append(optFile.length());
+        }
+        sb.append("|lang=").append(Config.getGameSettings() != null ? Config.getGameSettings().language : "en_us");
+        sb.append('|').append(ShaderMacros.getOptionMacroLines());
+        return sb.toString();
+    }
+
+    private static void applyParsedShadersProperties(Properties properties)
+    {
+        if (properties == null)
+        {
+            return;
+        }
+        shaderPackClouds.loadFrom(properties);
+        shaderPackOldHandLight.loadFrom(properties);
+        shaderPackDynamicHandLight.loadFrom(properties);
+        shaderPackOldLighting.loadFrom(properties);
+        shaderPackShadowTranslucent.loadFrom(properties);
+        shaderPackUnderwaterOverlay.loadFrom(properties);
+        shaderPackSun.loadFrom(properties);
+        shaderPackVignette.loadFrom(properties);
+        shaderPackMoon.loadFrom(properties);
+        shaderPackBackFaceSolid.loadFrom(properties);
+        shaderPackBackFaceCutout.loadFrom(properties);
+        shaderPackBackFaceCutoutMipped.loadFrom(properties);
+        shaderPackBackFaceTranslucent.loadFrom(properties);
+        shaderPackRainDepth.loadFrom(properties);
+        shaderPackBeaconBeamDepth.loadFrom(properties);
+        shaderPackSeparateAo.loadFrom(properties);
+        shaderPackFrustumCulling.loadFrom(properties);
+        shaderPackOptionSliders = ShaderPackParser.parseOptionSliders(properties, shaderPackOptions);
+        shaderPackProfiles = ShaderPackParser.parseProfiles(properties, shaderPackOptions);
+        shaderPackGuiScreens = ShaderPackParser.parseGuiScreens(properties, shaderPackProfiles, shaderPackOptions);
+        shaderPackProgramConditions = ShaderPackParser.parseProgramConditions(properties, shaderPackOptions);
+        customTexturesGbuffers = loadCustomTextures(properties, 0);
+        customTexturesComposite = loadCustomTextures(properties, 1);
+        customTexturesDeferred = loadCustomTextures(properties, 2);
+        noiseTexturePath = properties.getProperty("texture.noise");
+
+        if (noiseTexturePath != null)
+        {
+            noiseTextureEnabled = true;
+        }
+
+        customUniforms = ShaderPackParser.parseCustomUniforms(properties);
+        ShaderPackParser.parseAlphaStates(properties);
+        ShaderPackParser.parseBlendStates(properties);
+        ShaderPackParser.parseRenderScales(properties);
+        ShaderPackParser.parseBuffersFlip(properties);
+    }
+
+    public static void clearQuickProgramCache()
+    {
+        for (CachedPackPrograms packCache : QUICK_PROGRAM_CACHE.values())
+        {
+            if (packCache != null)
+            {
+                packCache.deleteAllGlPrograms();
+            }
+        }
+        QUICK_PROGRAM_CACHE.clear();
+        QUICK_METADATA_CACHE.clear();
+        destroyHibernatedFboPool();
+    }
+
+    private static String computePackProgramCacheSignature(String packName)
+    {
+        StringBuilder sb = new StringBuilder(256);
+        sb.append(packName).append('|');
+        File packFile = new File(shaderPacksDir, packName);
+        if (packFile.exists())
+        {
+            sb.append(packFile.lastModified()).append(':').append(packFile.length());
+        }
+        sb.append('|').append(ShaderMacros.getOptionMacroLines());
+        sb.append("|remap=").append(isRemapLightmap());
+        if (shaderPackOptions != null)
+        {
+            for (int i = 0; i < shaderPackOptions.length; ++i)
+            {
+                ShaderOption opt = shaderPackOptions[i];
+                if (opt != null && opt.isEnabled() && opt.isChanged())
+                {
+                    sb.append('|').append(opt.getName()).append('=').append(opt.getValue());
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String readShaderPackRawResourceSignature(IShaderPack pack, String resourcePath)
+    {
+        if (pack == null || pack instanceof ShaderPackNone || pack instanceof ShaderPackDefault)
+        {
+            return "";
+        }
+        try (InputStream in = pack.getResourceAsStream(resourcePath))
+        {
+            if (in == null)
+            {
+                return "<default-legacy>";
+            }
+            byte[] bytes = Config.readAll(in);
+            return Arrays.hashCode(bytes) + ":" + bytes.length;
+        }
+        catch (Exception ignored)
+        {
+            return "";
+        }
+    }
+
     private Shaders()
     {
     }
@@ -806,6 +1279,8 @@ public class Shaders
 
     public static void setShaderPack(String par1name)
     {
+        clearQuickProgramCache();
+        lastBakedBlockAliasesSignature = null;
         currentShaderName = par1name;
         shadersConfig.setProperty(EnumShaderOption.SHADER_PACK.getPropertyKey(), par1name);
         loadShaderPack();
@@ -889,7 +1364,21 @@ public class Shaders
         loadShaderPackResources();
         loadShaderPackDimensions();
         shaderPackOptions = loadShaderPackOptions();
-        loadShaderPackProperties();
+        Properties initialParsedProps = loadShaderPackProperties();
+        if (shaderPackLoaded && shaderPack != null && !(shaderPack instanceof ShaderPackDefault) && !(shaderPack instanceof ShaderPackNone))
+        {
+            String packKey = shaderPack.getName();
+            QUICK_METADATA_CACHE.put(packKey, new CachedPackMetadata(
+                    computePackMetadataSignature(packKey),
+                    new HashMap<>(shaderPackResources),
+                    new HashSet<>(shaderPackDimensions),
+                    shaderPackOptions,
+                    initialParsedProps,
+                    BlockAliases.captureSnapshot(),
+                    ItemAliases.captureSnapshot(),
+                    EntityAliases.captureSnapshot()
+            ));
+        }
         boolean flag3 = shaderPackLoaded != flag;
         boolean flag4 = isOldLighting() != flag1;
 
@@ -919,6 +1408,296 @@ public class Shaders
         if ((flag3 || flag4) && mc.getResourceManager() != null)
         {
             mc.scheduleResourcesRefresh();
+        }
+    }
+
+    /**
+     * Switches the active OptiFine shader pack without invoking {@link Minecraft#scheduleResourcesRefresh()},
+     * avoiding full texture/sound/font resource reloading freezes.
+     */
+    public static void quickSwitchShaderPack(String targetPack)
+    {
+        String normalized = targetPack == null ? "OFF" : targetPack.trim();
+        if (normalized.isEmpty())
+        {
+            normalized = "OFF";
+        }
+
+        if (normalized.equals(currentShaderName))
+        {
+            return;
+        }
+
+        mc = Minecraft.getInstance();
+        keepShaderVertexLayout = true;
+        if (mc.world != lastBakedWorld)
+        {
+            lastBakedWorld = mc.world;
+            lastBakedBlockAliasesSignature = null;
+            lastBakedShadersFormat = false;
+        }
+
+        boolean prevLoaded = shaderPackLoaded;
+        boolean prevOldLighting = isOldLighting();
+        boolean prevCustomLayersActive = CustomBlockLayers.isActive();
+        PropertiesOrdered prevLayerProps = BlockAliases.getBlockLayerPropertes();
+        String prevLayerSnapshot = prevLayerProps != null ? prevLayerProps.toString() : "";
+
+        // Seed the chunk-bake tracker from the currently active pack if this is the first quick-switch in this world
+        if (lastBakedBlockAliasesSignature == null && prevLoaded && shaderPack != null)
+        {
+            if (!(shaderPack instanceof ShaderPackDefault) && !(shaderPack instanceof ShaderPackNone))
+            {
+                lastBakedBlockAliasesSignature = readShaderPackRawResourceSignature(shaderPack, "/shaders/block.properties")
+                        + "|" + ShaderMacros.getOptionMacroLines();
+            }
+            lastBakedCustomLayersSignature = prevLayerSnapshot;
+            lastBakedCustomLayersActive = prevCustomLayersActive;
+            lastBakedOldLighting = prevOldLighting;
+            lastBakedShadersFormat = true;
+        }
+
+        currentShaderName = normalized;
+        if (shadersConfig == null)
+        {
+            shadersConfig = new PropertiesOrdered();
+        }
+        shadersConfig.setProperty(EnumShaderOption.SHADER_PACK.getPropertyKey(), normalized);
+        storeConfigAsync();
+
+        quickSwitching = true;
+        try
+        {
+            if (isShaderPackInitialized)
+            {
+                uninit();
+            }
+        }
+        finally
+        {
+            quickSwitching = false;
+        }
+
+        if (mc.worldRenderer != null)
+        {
+            mc.worldRenderer.pauseChunkUpdates();
+        }
+
+        shaderPackLoaded = false;
+
+        if (shaderPack != null)
+        {
+            shaderPack.close();
+            shaderPack = null;
+            shaderPackResources.clear();
+            shaderPackDimensions.clear();
+            shaderPackOptions = null;
+            shaderPackOptionSliders = null;
+            shaderPackProfiles = null;
+            shaderPackGuiScreens = null;
+            shaderPackProgramConditions.clear();
+            shaderPackClouds.resetValue();
+            shaderPackOldHandLight.resetValue();
+            shaderPackDynamicHandLight.resetValue();
+            shaderPackOldLighting.resetValue();
+            resetCustomTextures();
+            noiseTexturePath = null;
+        }
+
+        boolean incompatible = false;
+
+        if (Config.isAntialiasing())
+        {
+            SMCLog.info("Shaders can not be loaded, Antialiasing is enabled: " + Config.getAntialiasingLevel() + "x");
+            incompatible = true;
+        }
+
+        if (Config.isAnisotropicFiltering())
+        {
+            SMCLog.info("Shaders can not be loaded, Anisotropic Filtering is enabled: " + Config.getAnisotropicFilterLevel() + "x");
+            incompatible = true;
+        }
+
+        if (Config.isGraphicsFabulous())
+        {
+            SMCLog.info("Shaders can not be loaded, Fabulous Graphics is enabled.");
+            incompatible = true;
+        }
+
+        if (!incompatible)
+        {
+            shaderPack = getShaderPack(normalized);
+            shaderPackLoaded = shaderPack != null;
+        }
+
+        if (shaderPackLoaded)
+        {
+            SMCLog.info("Quick-switched shaderpack: " + getShaderPackName());
+        }
+        else
+        {
+            SMCLog.info("Quick-switched shaderpack: OFF");
+            shaderPack = new ShaderPackNone();
+        }
+
+        if (saveFinalShaders)
+        {
+            clearDirectory(new File(shaderPacksDir, "debug"));
+        }
+
+        boolean isExternalQuickPack = shaderPackLoaded
+                && shaderPack != null
+                && !(shaderPack instanceof ShaderPackDefault)
+                && !(shaderPack instanceof ShaderPackNone);
+        String quickMetaSig = isExternalQuickPack ? computePackMetadataSignature(shaderPack.getName()) : null;
+        CachedPackMetadata cachedMeta = isExternalQuickPack ? QUICK_METADATA_CACHE.get(shaderPack.getName()) : null;
+
+        if (cachedMeta != null && quickMetaSig.equals(cachedMeta.metadataSignature))
+        {
+            shaderPackResources = new HashMap<>(cachedMeta.packResources);
+            shaderPackDimensions.clear();
+            shaderPackDimensions.addAll(cachedMeta.packDimensions);
+            shaderPackOptions = cachedMeta.packOptions;
+
+            resetShaderPackPropertyFlags();
+            BlockAliases.restoreSnapshot(cachedMeta.blockAliasesSnapshot);
+            ItemAliases.restoreSnapshot(cachedMeta.itemAliasesSnapshot);
+            EntityAliases.restoreSnapshot(cachedMeta.entityAliasesSnapshot);
+            applyParsedShadersProperties(cachedMeta.parsedShadersProperties);
+        }
+        else
+        {
+            loadShaderPackResources();
+            loadShaderPackDimensions();
+            shaderPackOptions = loadShaderPackOptions();
+            Properties parsedProps = loadShaderPackProperties();
+            if (isExternalQuickPack)
+            {
+                QUICK_METADATA_CACHE.put(shaderPack.getName(), new CachedPackMetadata(
+                        quickMetaSig,
+                        new HashMap<>(shaderPackResources),
+                        new HashSet<>(shaderPackDimensions),
+                        shaderPackOptions,
+                        parsedProps,
+                        BlockAliases.captureSnapshot(),
+                        ItemAliases.captureSnapshot(),
+                        EntityAliases.captureSnapshot()
+                ));
+            }
+        }
+
+        boolean loadedChanged = shaderPackLoaded != prevLoaded;
+        boolean currentOldLighting = isOldLighting();
+        boolean oldLightingChanged = currentOldLighting != prevOldLighting;
+
+        if (loadedChanged || oldLightingChanged)
+        {
+            DefaultVertexFormats.updateVertexFormats();
+
+            if (Reflector.LightUtil.exists())
+            {
+                Reflector.LightUtil_itemConsumer.setValue((Object)null);
+                Reflector.LightUtil_tessellator.setValue((Object)null);
+            }
+
+            updateBlockLightLevel();
+        }
+
+        if (mc.getResourceManager() != null)
+        {
+            CustomBlockLayers.update();
+        }
+
+        if (mc.worldRenderer != null)
+        {
+            mc.worldRenderer.resumeChunkUpdates();
+        }
+
+        // Ensure block atlas normal/specular GL texture objects exist when enabling shaders
+        // from a cold OFF startup without triggering a full resource reload.
+        if (shaderPackLoaded && !prevLoaded && mc.getTextureManager() != null)
+        {
+            net.minecraft.client.renderer.texture.Texture blockTex = mc.getTextureManager().getTexture(
+                    net.minecraft.client.renderer.texture.AtlasTexture.LOCATION_BLOCKS_TEXTURE);
+            if (blockTex instanceof net.minecraft.client.renderer.texture.AtlasTexture)
+            {
+                net.minecraft.client.renderer.texture.AtlasTexture atlas =
+                        (net.minecraft.client.renderer.texture.AtlasTexture)blockTex;
+                if (atlas.atlasWidth > 0 && atlas.atlasHeight > 0 && atlas.multiTex == null)
+                {
+                    ShadersTex.allocateTextureMapNS(Config.getMipmapLevels(), atlas.atlasWidth, atlas.atlasHeight, atlas);
+                }
+            }
+        }
+
+        PropertiesOrdered newLayerProps = BlockAliases.getBlockLayerPropertes();
+        String newLayerSnapshot = newLayerProps != null ? newLayerProps.toString() : "";
+        boolean newCustomLayersActive = CustomBlockLayers.isActive();
+        boolean isInternalPack = shaderPackLoaded && (shaderPack instanceof ShaderPackDefault);
+        boolean isExternalPack = shaderPackLoaded && !isInternalPack && !(shaderPack instanceof ShaderPackNone);
+
+        boolean needsChunkRebuild;
+        if (!shaderPackLoaded)
+        {
+            // Switching to true "OFF" (pure vanilla rendering pipeline, zero internal shader overhead!):
+            // Because keepShaderVertexLayout keeps DefaultVertexFormats.BLOCK at the 56-byte compatible stride
+            // (whose first 28 bytes are identical to BLOCK_VANILLA and whose trailing 28 bytes are Usage.PADDING
+            // skipped at zero cost by OpenGL hardware vertex pointers), we DO NOT need to rebuild chunks unless
+            // custom block layers or classic lighting actually changed!
+            needsChunkRebuild = oldLightingChanged || (newCustomLayersActive != lastBakedCustomLayersActive);
+            if (needsChunkRebuild)
+            {
+                lastBakedBlockAliasesSignature = null;
+                lastBakedCustomLayersSignature = newLayerSnapshot;
+                lastBakedCustomLayersActive = newCustomLayersActive;
+                lastBakedOldLighting = currentOldLighting;
+                lastBakedShadersFormat = keepShaderVertexLayout;
+            }
+        }
+        else if (isInternalPack)
+        {
+            boolean formatOrLightChanged = !lastBakedShadersFormat || (currentOldLighting != lastBakedOldLighting);
+            boolean layersActuallyChanged = (newCustomLayersActive != lastBakedCustomLayersActive)
+                    || !newLayerSnapshot.equals(lastBakedCustomLayersSignature);
+            needsChunkRebuild = oldLightingChanged || formatOrLightChanged || layersActuallyChanged;
+            if (needsChunkRebuild)
+            {
+                lastBakedBlockAliasesSignature = null;
+                lastBakedCustomLayersSignature = newLayerSnapshot;
+                lastBakedCustomLayersActive = newCustomLayersActive;
+                lastBakedOldLighting = currentOldLighting;
+                lastBakedShadersFormat = true;
+            }
+        }
+        else if (isExternalPack)
+        {
+            String newAliasesSig = readShaderPackRawResourceSignature(shaderPack, "/shaders/block.properties")
+                    + "|" + ShaderMacros.getOptionMacroLines();
+            boolean aliasesMatch = newAliasesSig.equals(lastBakedBlockAliasesSignature);
+            boolean layersMatch = (newCustomLayersActive == lastBakedCustomLayersActive)
+                    && newLayerSnapshot.equals(lastBakedCustomLayersSignature);
+            boolean formatAndLightMatch = lastBakedShadersFormat && (currentOldLighting == lastBakedOldLighting) && !oldLightingChanged;
+
+            needsChunkRebuild = !(aliasesMatch && layersMatch && formatAndLightMatch);
+            if (needsChunkRebuild)
+            {
+                lastBakedBlockAliasesSignature = newAliasesSig;
+                lastBakedCustomLayersSignature = newLayerSnapshot;
+                lastBakedCustomLayersActive = newCustomLayersActive;
+                lastBakedOldLighting = currentOldLighting;
+                lastBakedShadersFormat = true;
+            }
+        }
+        else
+        {
+            needsChunkRebuild = loadedChanged || oldLightingChanged;
+        }
+
+        // Prevent Shaders.init() -> resetDisplayLists() from doing a redundant second loadRenderers() on next frame!
+        skipInitChunkRebuild = true;
+        if (mc.worldRenderer != null && needsChunkRebuild)
+        {
+            mc.worldRenderer.loadRenderers();
         }
     }
 
@@ -993,7 +1772,7 @@ public class Shaders
         }
     }
 
-    private static void loadShaderPackProperties()
+    private static void resetShaderPackPropertyFlags()
     {
         shaderPackClouds.resetValue();
         shaderPackOldHandLight.resetValue();
@@ -1022,6 +1801,11 @@ public class Shaders
             Program program = ProgramsAll[i];
             program.resetProperties();
         }
+    }
+
+    private static Properties loadShaderPackProperties()
+    {
+        resetShaderPackPropertyFlags();
 
         if (shaderPack != null)
         {
@@ -1036,55 +1820,22 @@ public class Shaders
 
                 if (inputstream == null)
                 {
-                    return;
+                    return null;
                 }
 
                 inputstream = MacroProcessor.process(inputstream, s);
                 Properties properties = new PropertiesOrdered();
                 properties.load(inputstream);
                 inputstream.close();
-                shaderPackClouds.loadFrom(properties);
-                shaderPackOldHandLight.loadFrom(properties);
-                shaderPackDynamicHandLight.loadFrom(properties);
-                shaderPackOldLighting.loadFrom(properties);
-                shaderPackShadowTranslucent.loadFrom(properties);
-                shaderPackUnderwaterOverlay.loadFrom(properties);
-                shaderPackSun.loadFrom(properties);
-                shaderPackVignette.loadFrom(properties);
-                shaderPackMoon.loadFrom(properties);
-                shaderPackBackFaceSolid.loadFrom(properties);
-                shaderPackBackFaceCutout.loadFrom(properties);
-                shaderPackBackFaceCutoutMipped.loadFrom(properties);
-                shaderPackBackFaceTranslucent.loadFrom(properties);
-                shaderPackRainDepth.loadFrom(properties);
-                shaderPackBeaconBeamDepth.loadFrom(properties);
-                shaderPackSeparateAo.loadFrom(properties);
-                shaderPackFrustumCulling.loadFrom(properties);
-                shaderPackOptionSliders = ShaderPackParser.parseOptionSliders(properties, shaderPackOptions);
-                shaderPackProfiles = ShaderPackParser.parseProfiles(properties, shaderPackOptions);
-                shaderPackGuiScreens = ShaderPackParser.parseGuiScreens(properties, shaderPackProfiles, shaderPackOptions);
-                shaderPackProgramConditions = ShaderPackParser.parseProgramConditions(properties, shaderPackOptions);
-                customTexturesGbuffers = loadCustomTextures(properties, 0);
-                customTexturesComposite = loadCustomTextures(properties, 1);
-                customTexturesDeferred = loadCustomTextures(properties, 2);
-                noiseTexturePath = properties.getProperty("texture.noise");
-
-                if (noiseTexturePath != null)
-                {
-                    noiseTextureEnabled = true;
-                }
-
-                customUniforms = ShaderPackParser.parseCustomUniforms(properties);
-                ShaderPackParser.parseAlphaStates(properties);
-                ShaderPackParser.parseBlendStates(properties);
-                ShaderPackParser.parseRenderScales(properties);
-                ShaderPackParser.parseBuffersFlip(properties);
+                applyParsedShadersProperties(properties);
+                return properties;
             }
             catch (IOException ioexception)
             {
                 Config.warn("[Shaders] Error reading: " + s);
             }
         }
+        return null;
     }
 
     private static ICustomTexture[] loadCustomTextures(Properties props, int stage)
@@ -1702,6 +2453,8 @@ public class Shaders
 
     public static void saveShaderPackOptions()
     {
+        clearQuickProgramCache();
+        lastBakedBlockAliasesSignature = null;
         saveShaderPackOptions(shaderPackOptions, shaderPack);
     }
 
@@ -2266,6 +3019,33 @@ public class Shaders
                 }
             }
 
+            boolean cacheableExternalPack = shaderPackLoaded
+                    && shaderPack != null
+                    && !(shaderPack instanceof ShaderPackDefault)
+                    && !(shaderPack instanceof ShaderPackNone)
+                    && !saveFinalShaders;
+            CachedPackPrograms activePackProgramCache = null;
+            if (cacheableExternalPack)
+            {
+                String packKey = shaderPack.getName();
+                String expectedSig = computePackProgramCacheSignature(packKey);
+                CachedPackPrograms existing = QUICK_PROGRAM_CACHE.get(packKey);
+                if (existing != null && expectedSig.equals(existing.cacheSignature))
+                {
+                    activePackProgramCache = existing;
+                }
+                else
+                {
+                    if (existing != null)
+                    {
+                        existing.deleteAllGlPrograms();
+                        QUICK_PROGRAM_CACHE.remove(packKey);
+                    }
+                    activePackProgramCache = new CachedPackPrograms(expectedSig);
+                    QUICK_PROGRAM_CACHE.put(packKey, activePackProgramCache);
+                }
+            }
+
             for (int k = 0; k < ProgramsAll.length; ++k)
             {
                 Program program = ProgramsAll[k];
@@ -2299,7 +3079,7 @@ public class Shaders
                     String s4 = s3 + ".vsh";
                     String s5 = s3 + ".gsh";
                     String s6 = s3 + ".fsh";
-                    setupProgram(program, s4, s5, s6);
+                    setupProgramCached(program, s2, s4, s5, s6, activePackProgramCache);
                     int j = program.getId();
 
                     if (j > 0)
@@ -2509,10 +3289,333 @@ public class Shaders
 
     public static void resetDisplayLists()
     {
+        if (skipInitChunkRebuild)
+        {
+            skipInitChunkRebuild = false;
+            ++countResetDisplayLists;
+            return;
+        }
         SMCLog.info("Reset model renderers");
         ++countResetDisplayLists;
         SMCLog.info("Reset world renderers");
         mc.worldRenderer.loadRenderers();
+    }
+
+    private static void setupProgramCached(
+            Program program,
+            String cacheProgramKey,
+            String vShaderPath,
+            String gShaderPath,
+            String fShaderPath,
+            CachedPackPrograms packCache)
+    {
+        if (packCache == null)
+        {
+            setupProgram(program, vShaderPath, gShaderPath, fShaderPath);
+            return;
+        }
+
+        CachedCompiledProgram cached = packCache.programs.get(cacheProgramKey);
+        if (cached != null)
+        {
+            if (cached.glProgramRef == 0 || GL32.glIsProgram(cached.glProgramRef))
+            {
+                applyCachedCompiledProgram(program, cached);
+                return;
+            }
+            packCache.programs.remove(cacheProgramKey);
+        }
+
+        int beforeColorBuffers = usedColorBuffers;
+        int beforeDepthBuffers = usedDepthBuffers;
+        int beforeShadowColorBuffers = usedShadowColorBuffers;
+        int beforeShadowDepthBuffers = usedShadowDepthBuffers;
+        int[] beforeFormats = gbuffersFormat.clone();
+        boolean[] beforeClears = gbuffersClear.clone();
+        Vector4f[] beforeClearColors = gbuffersClearColor.clone();
+        boolean[] beforeShadowHw = shadowHardwareFilteringEnabled.clone();
+        boolean[] beforeShadowMip = shadowMipmapEnabled.clone();
+        boolean[] beforeShadowNear = shadowFilterNearest.clone();
+        boolean[] beforeShadowColMip = shadowColorMipmapEnabled.clone();
+        boolean[] beforeShadowColNear = shadowColorFilterNearest.clone();
+        boolean beforeCenterDepth = centerDepthSmoothEnabled;
+        boolean beforeNoiseEnabled = noiseTextureEnabled;
+        int beforeNoiseRes = noiseTextureResolution;
+        float beforeSunRot = sunPathRotation;
+        float beforeShadowInterval = shadowIntervalSize;
+        int beforeSpShadowRes = spShadowMapWidth;
+        float beforeShadowFov = shadowMapFOV;
+        float beforeShadowHalfPlane = shadowMapHalfPlane;
+        boolean beforeShadowOrtho = shadowMapIsOrtho;
+        float beforeShadowDistMul = shadowDistanceRenderMul;
+        float beforeAoLevel = aoLevel;
+        int beforeSuperSample = superSamplingLevel;
+        float beforeWet = wetnessHalfLife;
+        float beforeDry = drynessHalfLife;
+        float beforeEye = eyeBrightnessHalflife;
+        float beforeCenterHalf = centerDepthSmoothHalflife;
+        boolean beforeGeom = hasGeometryShaders;
+
+        setupProgram(program, vShaderPath, gShaderPath, fShaderPath);
+
+        int[] formatOverrides = new int[gbuffersFormat.length];
+        Arrays.fill(formatOverrides, -1);
+        for (int idx = 0; idx < gbuffersFormat.length; ++idx)
+        {
+            if (gbuffersFormat[idx] != beforeFormats[idx])
+            {
+                formatOverrides[idx] = gbuffersFormat[idx];
+            }
+        }
+
+        Boolean[] clearOverrides = new Boolean[gbuffersClear.length];
+        for (int idx = 0; idx < gbuffersClear.length; ++idx)
+        {
+            if (gbuffersClear[idx] != beforeClears[idx])
+            {
+                clearOverrides[idx] = gbuffersClear[idx];
+            }
+        }
+
+        Vector4f[] clearColorOverrides = new Vector4f[gbuffersClearColor.length];
+        for (int idx = 0; idx < gbuffersClearColor.length; ++idx)
+        {
+            if (gbuffersClearColor[idx] != beforeClearColors[idx])
+            {
+                clearColorOverrides[idx] = gbuffersClearColor[idx];
+            }
+        }
+
+        boolean[] shadowHwDiff = new boolean[shadowHardwareFilteringEnabled.length];
+        boolean[] shadowMipDiff = new boolean[shadowMipmapEnabled.length];
+        boolean[] shadowNearDiff = new boolean[shadowFilterNearest.length];
+        for (int idx = 0; idx < 2; ++idx)
+        {
+            shadowHwDiff[idx] = shadowHardwareFilteringEnabled[idx] && !beforeShadowHw[idx];
+            shadowMipDiff[idx] = shadowMipmapEnabled[idx] && !beforeShadowMip[idx];
+            shadowNearDiff[idx] = shadowFilterNearest[idx] && !beforeShadowNear[idx];
+        }
+
+        boolean[] shadowColMipDiff = new boolean[shadowColorMipmapEnabled.length];
+        boolean[] shadowColNearDiff = new boolean[shadowColorFilterNearest.length];
+        for (int idx = 0; idx < shadowColorMipmapEnabled.length; ++idx)
+        {
+            shadowColMipDiff[idx] = shadowColorMipmapEnabled[idx] && !beforeShadowColMip[idx];
+            shadowColNearDiff[idx] = shadowColorFilterNearest[idx] && !beforeShadowColNear[idx];
+        }
+
+        CachedCompiledProgram snapshot = new CachedCompiledProgram(
+                program.getRef(),
+                program.getDrawBufSettings(),
+                program.getCompositeMipmapSetting(),
+                program.getCountInstances(),
+                hasGeometryShaders && !beforeGeom,
+                progUseEntityAttrib,
+                progUseMidTexCoordAttrib,
+                progUseTangentAttrib,
+                usedColorBuffers > beforeColorBuffers ? usedColorBuffers : 0,
+                usedDepthBuffers > beforeDepthBuffers ? usedDepthBuffers : 0,
+                usedShadowColorBuffers > beforeShadowColorBuffers ? usedShadowColorBuffers : 0,
+                usedShadowDepthBuffers > beforeShadowDepthBuffers ? usedShadowDepthBuffers : 0,
+                formatOverrides,
+                clearOverrides,
+                clearColorOverrides,
+                shadowHwDiff,
+                shadowMipDiff,
+                shadowNearDiff,
+                shadowColMipDiff,
+                shadowColNearDiff,
+                centerDepthSmoothEnabled && !beforeCenterDepth,
+                noiseTextureEnabled && !beforeNoiseEnabled,
+                (noiseTextureEnabled && (!beforeNoiseEnabled || noiseTextureResolution != beforeNoiseRes)) ? noiseTextureResolution : null,
+                Float.compare(sunPathRotation, beforeSunRot) != 0 ? sunPathRotation : null,
+                Float.compare(shadowIntervalSize, beforeShadowInterval) != 0 ? shadowIntervalSize : null,
+                spShadowMapWidth != beforeSpShadowRes ? spShadowMapWidth : null,
+                Float.compare(shadowMapFOV, beforeShadowFov) != 0 ? shadowMapFOV : null,
+                Float.compare(shadowMapHalfPlane, beforeShadowHalfPlane) != 0 ? shadowMapHalfPlane : null,
+                shadowMapIsOrtho != beforeShadowOrtho ? shadowMapIsOrtho : null,
+                Float.compare(shadowDistanceRenderMul, beforeShadowDistMul) != 0 ? shadowDistanceRenderMul : null,
+                Float.compare(aoLevel, beforeAoLevel) != 0 ? aoLevel : null,
+                superSamplingLevel != beforeSuperSample ? superSamplingLevel : null,
+                Float.compare(wetnessHalfLife, beforeWet) != 0 ? wetnessHalfLife : null,
+                Float.compare(drynessHalfLife, beforeDry) != 0 ? drynessHalfLife : null,
+                Float.compare(eyeBrightnessHalflife, beforeEye) != 0 ? eyeBrightnessHalflife : null,
+                Float.compare(centerDepthSmoothHalflife, beforeCenterHalf) != 0 ? centerDepthSmoothHalflife : null
+        );
+        packCache.programs.put(cacheProgramKey, snapshot);
+    }
+
+    private static void applyCachedCompiledProgram(Program program, CachedCompiledProgram cached)
+    {
+        if (cached.progEntityAttrib)
+        {
+            useEntityAttrib = true;
+        }
+        if (cached.progMidTexCoordAttrib)
+        {
+            useMidTexCoordAttrib = true;
+        }
+        if (cached.progTangentAttrib)
+        {
+            useTangentAttrib = true;
+        }
+        if (cached.hasGeomShader)
+        {
+            hasGeometryShaders = true;
+        }
+
+        if (cached.minUsedColorBuffers > 0)
+        {
+            usedColorBuffers = Math.max(usedColorBuffers, cached.minUsedColorBuffers);
+        }
+        if (cached.minUsedDepthBuffers > 0)
+        {
+            usedDepthBuffers = Math.max(usedDepthBuffers, cached.minUsedDepthBuffers);
+        }
+        if (cached.minUsedShadowColorBuffers > 0)
+        {
+            usedShadowColorBuffers = Math.max(usedShadowColorBuffers, cached.minUsedShadowColorBuffers);
+        }
+        if (cached.minUsedShadowDepthBuffers > 0)
+        {
+            usedShadowDepthBuffers = Math.max(usedShadowDepthBuffers, cached.minUsedShadowDepthBuffers);
+        }
+
+        for (int idx = 0; idx < cached.gbuffersFormatOverrides.length; ++idx)
+        {
+            int fmt = cached.gbuffersFormatOverrides[idx];
+            if (fmt > 0)
+            {
+                if (fmt == 34836 && idx == 1 && gbuffersFormat[1] != 6408)
+                {
+                    continue;
+                }
+                gbuffersFormat[idx] = fmt;
+            }
+        }
+        for (int idx = 0; idx < cached.gbuffersClearOverrides.length; ++idx)
+        {
+            if (cached.gbuffersClearOverrides[idx] != null)
+            {
+                gbuffersClear[idx] = cached.gbuffersClearOverrides[idx];
+            }
+        }
+        for (int idx = 0; idx < cached.gbuffersClearColorOverrides.length; ++idx)
+        {
+            if (cached.gbuffersClearColorOverrides[idx] != null)
+            {
+                gbuffersClearColor[idx] = cached.gbuffersClearColorOverrides[idx];
+            }
+        }
+        for (int idx = 0; idx < 2; ++idx)
+        {
+            if (cached.shadowHwFilterOverrides[idx])
+            {
+                shadowHardwareFilteringEnabled[idx] = true;
+            }
+            if (cached.shadowMipmapOverrides[idx])
+            {
+                shadowMipmapEnabled[idx] = true;
+            }
+            if (cached.shadowNearestOverrides[idx])
+            {
+                shadowFilterNearest[idx] = true;
+            }
+        }
+        for (int idx = 0; idx < cached.shadowColorMipmapOverrides.length; ++idx)
+        {
+            if (cached.shadowColorMipmapOverrides[idx])
+            {
+                shadowColorMipmapEnabled[idx] = true;
+            }
+            if (cached.shadowColorNearestOverrides[idx])
+            {
+                shadowColorFilterNearest[idx] = true;
+            }
+        }
+
+        if (cached.centerDepthSmooth)
+        {
+            centerDepthSmoothEnabled = true;
+        }
+        if (cached.noiseTexEnabled)
+        {
+            noiseTextureEnabled = true;
+        }
+        if (cached.noiseTexRes != null)
+        {
+            noiseTextureResolution = cached.noiseTexRes;
+            noiseTextureEnabled = true;
+        }
+        if (cached.sunPathRot != null)
+        {
+            sunPathRotation = cached.sunPathRot;
+        }
+        if (cached.shadowInterval != null)
+        {
+            shadowIntervalSize = cached.shadowInterval;
+        }
+        if (cached.spShadowRes != null)
+        {
+            spShadowMapWidth = spShadowMapHeight = cached.spShadowRes;
+            shadowMapWidth = shadowMapHeight = Math.round((float)spShadowMapWidth * configShadowResMul);
+        }
+        if (cached.shadowFov != null)
+        {
+            shadowMapFOV = cached.shadowFov;
+            shadowMapIsOrtho = false;
+        }
+        if (cached.shadowHalfPlane != null)
+        {
+            shadowMapHalfPlane = cached.shadowHalfPlane;
+            shadowMapIsOrtho = true;
+        }
+        if (cached.shadowOrtho != null)
+        {
+            shadowMapIsOrtho = cached.shadowOrtho;
+        }
+        if (cached.shadowDistMul != null)
+        {
+            shadowDistanceRenderMul = cached.shadowDistMul;
+        }
+        if (cached.ambientOcclusionLevel != null)
+        {
+            aoLevel = cached.ambientOcclusionLevel;
+        }
+        if (cached.superSampleLevel != null)
+        {
+            superSamplingLevel = cached.superSampleLevel;
+        }
+        if (cached.wetHalfLife != null)
+        {
+            wetnessHalfLife = cached.wetHalfLife;
+        }
+        if (cached.dryHalfLife != null)
+        {
+            drynessHalfLife = cached.dryHalfLife;
+        }
+        if (cached.eyeBrightHalfLife != null)
+        {
+            eyeBrightnessHalflife = cached.eyeBrightHalfLife;
+        }
+        if (cached.centerDepthHalfLife != null)
+        {
+            centerDepthSmoothHalflife = cached.centerDepthHalfLife;
+        }
+
+        program.setCountInstances(cached.countInstances);
+        program.setCompositeMipmapSetting(cached.compositeMipmapSetting);
+        program.setDrawBufSettings(cached.drawBufSettings);
+
+        if (cached.glProgramRef != 0)
+        {
+            program.setId(cached.glProgramRef);
+            program.setRef(cached.glProgramRef);
+        }
+        else
+        {
+            program.resetId();
+        }
     }
 
     private static void setupProgram(Program program, String vShaderPath, String gShaderPath, String fShaderPath)
@@ -3786,9 +4889,18 @@ public class Shaders
 
     public static void uninit()
     {
+        if (!quickSwitching)
+        {
+            clearQuickProgramCache();
+        }
+
         if (isShaderPackInitialized)
         {
             checkGLError("Shaders.uninit pre");
+            useProgram(ProgramNone);
+            isRenderingWorld = false;
+            isRenderingDfb = false;
+            isShadowPass = false;
 
             for (int i = 0; i < ProgramsAll.length; ++i)
             {
@@ -3796,8 +4908,11 @@ public class Shaders
 
                 if (program.getRef() != 0)
                 {
-                    ARBShaderObjects.glDeleteObjectARB(program.getRef());
-                    checkGLError("del programRef");
+                    if (!isProgramRefCached(program.getRef()))
+                    {
+                        ARBShaderObjects.glDeleteObjectARB(program.getRef());
+                        checkGLError("del programRef");
+                    }
                 }
 
                 program.setRef(0);
@@ -3809,46 +4924,110 @@ public class Shaders
 
             hasDeferredPrograms = false;
 
-            if (dfb != 0)
+            if (quickSwitching && dfb != 0 && dfbDepthTextures != null && dfbColorTextures != null)
             {
-                EXTFramebufferObject.glDeleteFramebuffersEXT(dfb);
+                destroyHibernatedFboPool();
+                hibernatedDfb = dfb;
                 dfb = 0;
-                checkGLError("del dfb");
-            }
 
-            if (sfb != 0)
-            {
-                EXTFramebufferObject.glDeleteFramebuffersEXT(sfb);
-                sfb = 0;
-                checkGLError("del sfb");
-            }
+                // CRITICAL: Reset buffer limits to full capacity BEFORE indexed get()/zeroing!
+                // Shaders.init() sets dfbColorTextures.limit(usedColorBuffers * 2) while FlipTextures stores
+                // B-buffers at indexFlipped = 8..15; reading get(8..15) without .clear() threw IndexOutOfBoundsException!
+                ((Buffer)dfbDepthTextures).clear();
+                for (int d = 0; d < Math.min(hibernatedDfbDepthTex.length, dfbDepthTextures.capacity()); ++d)
+                {
+                    hibernatedDfbDepthTex[d] = dfbDepthTextures.get(d);
+                    dfbDepthTextures.put(d, 0);
+                }
 
-            if (dfbDepthTextures != null)
-            {
-                GlStateManager.deleteTextures(dfbDepthTextures);
-                fillIntBufferZero(dfbDepthTextures);
-                checkGLError("del dfbDepthTextures");
-            }
+                ((Buffer)dfbColorTextures).clear();
+                for (int c = 0; c < Math.min(hibernatedDfbColorTex.length, dfbColorTextures.capacity()); ++c)
+                {
+                    hibernatedDfbColorTex[c] = dfbColorTextures.get(c);
+                    dfbColorTextures.put(c, 0);
+                }
+                hibernatedFboSignature = computeActiveDfbSignature();
 
-            if (dfbColorTextures != null)
-            {
-                GlStateManager.deleteTextures(dfbColorTextures);
-                fillIntBufferZero(dfbColorTextures);
-                checkGLError("del dfbTextures");
-            }
+                if (sfb != 0 && sfbDepthTextures != null && sfbColorTextures != null)
+                {
+                    hibernatedSfb = sfb;
+                    sfb = 0;
+                    ((Buffer)sfbDepthTextures).clear();
+                    for (int sd = 0; sd < Math.min(hibernatedSfbDepthTex.length, sfbDepthTextures.capacity()); ++sd)
+                    {
+                        hibernatedSfbDepthTex[sd] = sfbDepthTextures.get(sd);
+                        sfbDepthTextures.put(sd, 0);
+                    }
 
-            if (sfbDepthTextures != null)
-            {
-                GlStateManager.deleteTextures(sfbDepthTextures);
-                fillIntBufferZero(sfbDepthTextures);
-                checkGLError("del shadow depth");
-            }
+                    ((Buffer)sfbColorTextures).clear();
+                    for (int sc = 0; sc < Math.min(hibernatedSfbColorTex.length, sfbColorTextures.capacity()); ++sc)
+                    {
+                        hibernatedSfbColorTex[sc] = sfbColorTextures.get(sc);
+                        sfbColorTextures.put(sc, 0);
+                    }
+                    hibernatedShadowSignature = computeActiveSfbSignature();
+                }
 
-            if (sfbColorTextures != null)
+                if (mc != null && mc.getFramebuffer() != null)
+                {
+                    mc.getFramebuffer().bindFramebuffer(true);
+                }
+                else
+                {
+                    EXTFramebufferObject.glBindFramebufferEXT(36160, 0);
+                }
+                GL20.glDisableVertexAttribArray(midTexCoordAttrib);
+                GL20.glDisableVertexAttribArray(tangentAttrib);
+                GL20.glDisableVertexAttribArray(entityAttrib);
+                GlStateManager.activeTexture(33984);
+            }
+            else
             {
-                GlStateManager.deleteTextures(sfbColorTextures);
-                fillIntBufferZero(sfbColorTextures);
-                checkGLError("del shadow color");
+                if (dfb != 0)
+                {
+                    EXTFramebufferObject.glDeleteFramebuffersEXT(dfb);
+                    dfb = 0;
+                    checkGLError("del dfb");
+                }
+
+                if (sfb != 0)
+                {
+                    EXTFramebufferObject.glDeleteFramebuffersEXT(sfb);
+                    sfb = 0;
+                    checkGLError("del sfb");
+                }
+
+                if (dfbDepthTextures != null)
+                {
+                    ((Buffer)dfbDepthTextures).clear();
+                    GlStateManager.deleteTextures(dfbDepthTextures);
+                    fillIntBufferZero(dfbDepthTextures);
+                    checkGLError("del dfbDepthTextures");
+                }
+
+                if (dfbColorTextures != null)
+                {
+                    ((Buffer)dfbColorTextures).clear();
+                    GlStateManager.deleteTextures(dfbColorTextures);
+                    fillIntBufferZero(dfbColorTextures);
+                    checkGLError("del dfbTextures");
+                }
+
+                if (sfbDepthTextures != null)
+                {
+                    ((Buffer)sfbDepthTextures).clear();
+                    GlStateManager.deleteTextures(sfbDepthTextures);
+                    fillIntBufferZero(sfbDepthTextures);
+                    checkGLError("del shadow depth");
+                }
+
+                if (sfbColorTextures != null)
+                {
+                    ((Buffer)sfbColorTextures).clear();
+                    GlStateManager.deleteTextures(sfbColorTextures);
+                    fillIntBufferZero(sfbColorTextures);
+                    checkGLError("del shadow color");
+                }
             }
 
             if (dfbDrawBuffers != null)
@@ -3899,6 +5078,93 @@ public class Shaders
 
     private static void setupFrameBuffer()
     {
+        String desiredSig = computeActiveDfbSignature();
+        if (dfb == 0 && hibernatedDfb != 0 && desiredSig.equals(hibernatedFboSignature))
+        {
+            dfb = hibernatedDfb;
+            hibernatedDfb = 0;
+            hibernatedFboSignature = null;
+
+            ((Buffer)dfbDepthTextures).clear();
+            for (int i = 0; i < dfbDepthTextures.capacity(); ++i)
+            {
+                if (i < usedDepthBuffers)
+                {
+                    dfbDepthTextures.put(i, hibernatedDfbDepthTex[i]);
+                }
+                else
+                {
+                    dfbDepthTextures.put(i, 0);
+                    if ( i < hibernatedDfbDepthTex.length && hibernatedDfbDepthTex[i] != 0)
+                    {
+                        GlStateManager.deleteTexture(hibernatedDfbDepthTex[i]);
+                    }
+                }
+                if (i < hibernatedDfbDepthTex.length)
+                {
+                    hibernatedDfbDepthTex[i] = 0;
+                }
+            }
+            ((Buffer)dfbDepthTextures).position(0).limit(usedDepthBuffers);
+
+            // CRITICAL: FlipTextures stores A-buffers at [0..7] and B-buffers at [8..15] (indexFlipped = 8).
+            // Populate the full 16-slot buffer BEFORE setting limit(usedColorBuffers * 2), or put(8..15) throws!
+            ((Buffer)dfbColorTextures).clear();
+            for (int i = 0; i < dfbColorTextures.capacity(); ++i)
+            {
+                int texId = i < hibernatedDfbColorTex.length ? hibernatedDfbColorTex[i] : 0;
+                dfbColorTextures.put(i, texId);
+                if (i < hibernatedDfbColorTex.length)
+                {
+                    hibernatedDfbColorTex[i] = 0;
+                }
+            }
+            ((Buffer)dfbColorTextures).position(0).limit(usedColorBuffers * 2);
+            dfbColorTexturesFlip.reset();
+
+            EXTFramebufferObject.glBindFramebufferEXT(36160, dfb);
+            GL32.glDrawBuffers(0);
+            GL32.glReadBuffer(0);
+            EXTFramebufferObject.glFramebufferTexture2DEXT(36160, 36096, 3553, dfbDepthTextures.get(0), 0);
+            for (int k = 0; k < usedColorBuffers; ++k)
+            {
+                EXTFramebufferObject.glFramebufferTexture2DEXT(36160, 36064 + k, 3553, dfbColorTexturesFlip.getA(k), 0);
+            }
+            GL32.glDrawBuffers(dfbDrawBuffers);
+            GL32.glReadBuffer(0);
+            if (EXTFramebufferObject.glCheckFramebufferStatusEXT(36160) == 36053)
+            {
+                GlStateManager.bindTexture(0);
+                return;
+            }
+            // If completeness check failed for any driver reason, cleanly delete and recreate below
+            ((Buffer)dfbDepthTextures).clear();
+            ((Buffer)dfbColorTextures).clear();
+        }
+
+        if (hibernatedDfb != 0)
+        {
+            EXTFramebufferObject.glDeleteFramebuffersEXT(hibernatedDfb);
+            hibernatedDfb = 0;
+            for (int i = 0; i < hibernatedDfbDepthTex.length; ++i)
+            {
+                if (hibernatedDfbDepthTex[i] != 0)
+                {
+                    GlStateManager.deleteTexture(hibernatedDfbDepthTex[i]);
+                    hibernatedDfbDepthTex[i] = 0;
+                }
+            }
+            for (int i = 0; i < hibernatedDfbColorTex.length; ++i)
+            {
+                if (hibernatedDfbColorTex[i] != 0)
+                {
+                    GlStateManager.deleteTexture(hibernatedDfbColorTex[i]);
+                    hibernatedDfbColorTex[i] = 0;
+                }
+            }
+            hibernatedFboSignature = null;
+        }
+
         if (dfb != 0)
         {
             EXTFramebufferObject.glDeleteFramebuffersEXT(dfb);
@@ -4011,6 +5277,80 @@ public class Shaders
     {
         if (usedShadowDepthBuffers != 0)
         {
+            String desiredShadowSig = computeActiveSfbSignature();
+            if (sfb == 0 && hibernatedSfb != 0 && desiredShadowSig.equals(hibernatedShadowSignature))
+            {
+                sfb = hibernatedSfb;
+                hibernatedSfb = 0;
+                hibernatedShadowSignature = null;
+
+                ((Buffer)sfbDepthTextures).clear();
+                for (int i = 0; i < sfbDepthTextures.capacity(); ++i)
+                {
+                    if (i < usedShadowDepthBuffers)
+                    {
+                        sfbDepthTextures.put(i, hibernatedSfbDepthTex[i]);
+                    }
+                    else
+                    {
+                        sfbDepthTextures.put(i, 0);
+                        if (i < hibernatedSfbDepthTex.length && hibernatedSfbDepthTex[i] != 0)
+                        {
+                            GlStateManager.deleteTexture(hibernatedSfbDepthTex[i]);
+                        }
+                    }
+                    if (i < hibernatedSfbDepthTex.length)
+                    {
+                        hibernatedSfbDepthTex[i] = 0;
+                    }
+                }
+                ((Buffer)sfbDepthTextures).position(0).limit(usedShadowDepthBuffers);
+
+                ((Buffer)sfbColorTextures).clear();
+                for (int i = 0; i < sfbColorTextures.capacity(); ++i)
+                {
+                    if (i < usedShadowColorBuffers)
+                    {
+                        sfbColorTextures.put(i, hibernatedSfbColorTex[i]);
+                    }
+                    else
+                    {
+                        sfbColorTextures.put(i, 0);
+                        if (i < hibernatedSfbColorTex.length && hibernatedSfbColorTex[i] != 0)
+                        {
+                            GlStateManager.deleteTexture(hibernatedSfbColorTex[i]);
+                        }
+                    }
+                    if (i < hibernatedSfbColorTex.length)
+                    {
+                        hibernatedSfbColorTex[i] = 0;
+                    }
+                }
+                ((Buffer)sfbColorTextures).position(0).limit(usedShadowColorBuffers);
+
+                EXTFramebufferObject.glBindFramebufferEXT(36160, sfb);
+                GL32.glDrawBuffer(0);
+                GL32.glReadBuffer(0);
+                EXTFramebufferObject.glFramebufferTexture2DEXT(36160, 36096, 3553, sfbDepthTextures.get(0), 0);
+                for (int k = 0; k < usedShadowColorBuffers; ++k)
+                {
+                    EXTFramebufferObject.glFramebufferTexture2DEXT(36160, 36064 + k, 3553, sfbColorTextures.get(k), 0);
+                }
+                if (usedShadowColorBuffers > 0)
+                {
+                    GL32.glDrawBuffers(sfbDrawBuffers);
+                }
+                if (EXTFramebufferObject.glCheckFramebufferStatusEXT(36160) == 36053)
+                {
+                    GlStateManager.bindTexture(0);
+                    return;
+                }
+                ((Buffer)sfbDepthTextures).clear();
+                ((Buffer)sfbColorTextures).clear();
+            }
+
+            destroyHibernatedShadowPool();
+
             if (sfb != 0)
             {
                 EXTFramebufferObject.glDeleteFramebuffersEXT(sfb);
@@ -4326,7 +5666,15 @@ public class Shaders
 
                 if (flag || flag1)
                 {
-                    uninit();
+                    quickSwitching = true;
+                    try
+                    {
+                        uninit();
+                    }
+                    finally
+                    {
+                        quickSwitching = false;
+                    }
                 }
             }
 

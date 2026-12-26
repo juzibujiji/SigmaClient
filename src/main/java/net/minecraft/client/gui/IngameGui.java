@@ -9,6 +9,7 @@ import com.mentalfrostbyte.jello.event.impl.game.render.EventRender2DCustom;
 import com.mentalfrostbyte.jello.event.impl.game.render.EventRenderGUI;
 import com.mentalfrostbyte.jello.managers.GuiManager;
 import com.mentalfrostbyte.jello.module.Module;
+import com.mentalfrostbyte.jello.module.impl.gui.jello.CinematicShader;
 import com.mentalfrostbyte.jello.util.client.render.Resources;
 import com.elfmcys.yesstevemodel.OpenYsmClientConfig;
 import com.elfmcys.yesstevemodel.YesSteveModel;
@@ -281,16 +282,44 @@ public class IngameGui extends AbstractGui
             this.renderPortal(f);
         }
 
-        if (this.mc.playerController.getCurrentGameType() == GameType.SPECTATOR)
+        boolean hideVanillaHud = CinematicShader.shouldHideVanillaHud();
+        float cinemaBarGuiUnits = CinematicShader.getActiveBarScaledGuiUnits();
+        int cinemaBarGuiInt = cinemaBarGuiUnits > 0.5F ? Math.round(cinemaBarGuiUnits) : 0;
+        boolean safeAreaActive = cinemaBarGuiInt > 0
+                && this.scaledHeight > cinemaBarGuiInt * 2 + 40;
+        int fullScaledHeight = this.scaledHeight;
+        if (safeAreaActive)
         {
-            this.spectatorGui.func_238528_a_(matrixStack, partialTicks);
-        }
-        else if (!this.mc.gameSettings.hideGUI)
-        {
-            this.renderHotbar(partialTicks, matrixStack);
+            RenderSystem.pushMatrix();
+            RenderSystem.translatef(0.0F, (float)cinemaBarGuiInt, 0.0F);
+            this.scaledHeight = Math.max(40, fullScaledHeight - cinemaBarGuiInt * 2);
         }
 
-        if (!this.mc.gameSettings.hideGUI)
+        try
+        {
+        if (!hideVanillaHud)
+        {
+            if (this.mc.playerController.getCurrentGameType() == GameType.SPECTATOR)
+            {
+                if (safeAreaActive)
+                {
+                    RenderSystem.pushMatrix();
+                    RenderSystem.translatef(0.0F, (float)(-cinemaBarGuiInt * 2), 0.0F);
+                    this.spectatorGui.func_238528_a_(matrixStack, partialTicks);
+                    RenderSystem.popMatrix();
+                }
+                else
+                {
+                    this.spectatorGui.func_238528_a_(matrixStack, partialTicks);
+                }
+            }
+            else if (!this.mc.gameSettings.hideGUI)
+            {
+                this.renderHotbar(partialTicks, matrixStack);
+            }
+        }
+
+        if (!this.mc.gameSettings.hideGUI && !hideVanillaHud)
         {
             RenderSystem.color4f(1.0F, 1.0F, 1.0F, 1.0F);
             this.mc.getTextureManager().bindTexture(GUI_ICONS_LOCATION);
@@ -354,7 +383,10 @@ public class IngameGui extends AbstractGui
             RenderSystem.color4f(1.0F, 1.0F, 1.0F, 1.0F);
         }
 
-        this.renderPotionIcons(matrixStack);
+        if (!hideVanillaHud)
+        {
+            this.renderPotionIcons(matrixStack);
+        }
 
         if (this.mc.gameSettings.showDebugInfo)
         {
@@ -363,7 +395,7 @@ public class IngameGui extends AbstractGui
 
         if (!this.mc.gameSettings.hideGUI)
         {
-            if (this.overlayMessage != null && this.overlayMessageTime > 0)
+            if (!hideVanillaHud && this.overlayMessage != null && this.overlayMessageTime > 0)
             {
                 this.mc.getProfiler().startSection("overlayMessage");
                 float f3 = (float)this.overlayMessageTime - partialTicks;
@@ -448,7 +480,20 @@ public class IngameGui extends AbstractGui
                 this.mc.getProfiler().endSection();
             }
 
-            this.overlaySubtitle.render(matrixStack);
+            if (!hideVanillaHud)
+            {
+                if (safeAreaActive)
+                {
+                    RenderSystem.pushMatrix();
+                    RenderSystem.translatef(0.0F, (float)(-cinemaBarGuiInt * 2), 0.0F);
+                    this.overlaySubtitle.render(matrixStack);
+                    RenderSystem.popMatrix();
+                }
+                else
+                {
+                    this.overlaySubtitle.render(matrixStack);
+                }
+            }
             Scoreboard scoreboard = this.mc.world.getScoreboard();
             ScoreObjective scoreobjective = null;
             ScorePlayerTeam scoreplayerteam = scoreboard.getPlayersTeam(this.mc.player.getScoreboardName());
@@ -465,16 +510,15 @@ public class IngameGui extends AbstractGui
 
             ScoreObjective scoreobjective1 = scoreobjective != null ? scoreobjective : scoreboard.getObjectiveInDisplaySlot(1);
 
-            if (scoreobjective1 != null)
+            if (!hideVanillaHud && scoreobjective1 != null)
             {
                 EventRenderGUI eventRenderGUI = new EventRenderGUI(true);
                 EventBus.call(eventRenderGUI);
-                if (eventRenderGUI.cancelled) {
-                    return;
+                if (!eventRenderGUI.cancelled) {
+                    this.func_238447_a_(matrixStack, scoreobjective1);
+                    EventRenderGUI eventRenderGUI1 = new EventRenderGUI(false);
+                    EventBus.call(eventRenderGUI1);
                 }
-                this.func_238447_a_(matrixStack, scoreobjective1);
-                EventRenderGUI eventRenderGUI1 = new EventRenderGUI(false);
-                EventBus.call(eventRenderGUI1);
             }
 
             RenderSystem.enableBlend();
@@ -500,6 +544,15 @@ public class IngameGui extends AbstractGui
         }
 
         this.renderOpenYsmExtraPlayer(matrixStack);
+        }
+        finally
+        {
+            if (safeAreaActive)
+            {
+                this.scaledHeight = fullScaledHeight;
+                RenderSystem.popMatrix();
+            }
+        }
         RenderSystem.color4f(1.0F, 1.0F, 1.0F, 1.0F);
         RenderSystem.enableAlphaTest();
     }

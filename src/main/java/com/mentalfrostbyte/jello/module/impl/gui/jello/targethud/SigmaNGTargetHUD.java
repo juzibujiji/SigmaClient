@@ -120,8 +120,8 @@ public class SigmaNGTargetHUD extends AbstractTargetHUDStyle {
         float curveScale = this.computeAnimationScale(this.animProgress);
         float userScale = parent.scale.getCurrentValue();
 
-        float posX = parent.getX();
-        float posY = parent.getY();
+        float posX = Math.round(parent.getX());
+        float posY = Math.round(parent.getY());
         float w = this.getBaseWidth();
         float h = this.getBaseHeight();
         float centerX = posX + w * userScale * 0.5F;
@@ -171,20 +171,19 @@ public class SigmaNGTargetHUD extends AbstractTargetHUDStyle {
                 SkijaFontRenderer.FontWeight.MEDIUM
         );
 
-        // 5. 6 格 SDF 圆角装备栏
+        // 5. 6 格 SDF 圆角装备栏（整数像素对齐 18x18 槽位 + 16x16 原生 1:1 图标）
         List<ItemStack> stacks = this.collectEquipment(target, true);
         int slotCount = Math.min(stacks.size(), 6);
         int slotBg = RenderUtil2.applyAlpha(0xFFFFFF, (50.0F / 255.0F) * alpha);
-        float slotY = 31.5F;
+        float slotY = 30.0F;
+        float slotSize = 18.0F;
+        float slotStep = 20.0F;
         for (int i = 0; i < slotCount; i++) {
-            float sx = contentX + i * 18.5F;
-            TargetHudShader.drawRoundedRect(sx, slotY, 16.0F, 16.0F, 3.5F, slotBg);
-            ItemStack stack = stacks.get(i);
-            if (stack != null && !stack.isEmpty()) {
-                RenderUtil.renderItem(stack, Math.round(sx + 1.0F), Math.round(slotY + 1.0F), 14, 14);
-            }
+            TargetHudShader.drawRoundedRect(contentX + i * slotStep, slotY, slotSize, slotSize, 3.8F, slotBg);
         }
-        GL11.glDisable(GL11.GL_LIGHTING);
+        for (int i = 0; i < slotCount; i++) {
+            this.renderEquipmentItem(target, stacks.get(i), contentX + i * slotStep + 1.0F, slotY + 1.0F, 16.0F);
+        }
 
         // 6. 底部 SDF 渐变发光圆角血条（修复残血如只剩 1 滴血时压扁畸形问题，保持最小饱满圆润胶囊形态）
         float barY = 53.5F;

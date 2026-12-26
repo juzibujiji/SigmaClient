@@ -175,6 +175,17 @@ public class ItemAliases
         return aint;
     }
 
+    public static int[] captureSnapshot()
+    {
+        return itemAliases;
+    }
+
+    public static void restoreSnapshot(int[] snapshot)
+    {
+        itemAliases = snapshot;
+        updateOnResourcesReloaded = false;
+    }
+
     public static void reset()
     {
         itemAliases = null;

@@ -26,7 +26,8 @@ public class Compass extends Module {
             if (! Minecraft.getInstance().gameSettings.hideGUI) {
                 int var4 = 5;
                 int var5 = 60;
-                int var6 = !Minecraft.getInstance().gameSettings.showDebugInfo ? 0 : 60;
+                int cinemaShift = Math.round(CinematicShader.getActiveBarHeight());
+                int var6 = (!Minecraft.getInstance().gameSettings.showDebugInfo ? 0 : 60) + cinemaShift;
                 List<Integer> var7 = this.method16660((int) this.method16662(mc.player.rotationYaw), var4);
                 int var8 = var7.get(var4);
                 if (var8 == 0 && this.method16662(mc.player.rotationYaw) > 345.0F) {
@@ -37,9 +38,9 @@ public class Compass extends Module {
                 double var10 = var9 / 15.0F * (float) var5;
                 RenderUtil.drawImage(
                         (float) (mc.getMainWindow().getWidth() / 2) - (float) (var4 * var5) * 1.5F,
-                        -40.0F,
+                        -40.0F + (float) cinemaShift,
                         (float) (var4 * var5 * 2) * 1.5F,
-                        (float) (220 + var6),
+                        (float) (220 + var6 - cinemaShift),
                         Resources.shadowPNG,
                         RenderUtil2.applyAlpha(ClientColors.LIGHT_GREYISH_BLUE.getColor(), 0.25F)
                 );

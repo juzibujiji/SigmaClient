@@ -215,8 +215,21 @@ public class MusicPlayer extends AnimatedIconPanel {
             this.musicManager.setSpectrum(!this.musicManager.isSpectrum());
             ((SpectrumButton) var1x).method13099(this.musicManager.isSpectrum());
         });
+
+        LyricsModeButton lyricsModeBtn;
+        this.addToList(lyricsModeBtn = new LyricsModeButton(
+                this, "lyricsModeButton", 195, this.heightA - 140, 40, 40,
+                this.musicManager.getLyricsDisplayMode()));
+        lyricsModeBtn.setReAddChildren(true);
+        lyricsModeBtn.onClick((btn, mouseBtn) -> {
+            MusicManager.LyricsDisplayMode nextMode = this.musicManager.cycleLyricsDisplayMode();
+            ((LyricsModeButton) btn).setMode(nextMode);
+            ((LyricsModeButton) btn).triggerClickPulse();
+        });
+
         this.musicTabs.setListening(false);
         var5.setListening(false);
+        lyricsModeBtn.setListening(false);
         this.musicControls.setListening(false);
         this.field20865.setListening(false);
         List<Thread> threads = new ArrayList<>();

@@ -164,15 +164,16 @@ public class MoonLightTargetHUD extends AbstractTargetHUDStyle {
         float hpW = this.measureHarmony(hpText, 13.0F, SkijaFontRenderer.FontWeight.REGULAR);
 
         List<ItemStack> items = this.showArmor.getCurrentValue() ? this.collectEquipment(target, false) : List.of();
-        float itemStep = 15.0F;
-        float middleRowW = hpW + (items.isEmpty() ? 0.0F : (11.0F + items.size() * itemStep + 1.0F));
+        float itemStep = 17.0F;
+        float middleRowW = hpW + (items.isEmpty() ? 0.0F : (11.0F + items.size() * itemStep));
 
         float requiredRight = Math.max(nameW, middleRowW);
-        float targetWidth = MathHelper.clamp(contentX + requiredRight + 14.0F, MIN_CARD_WIDTH, MAX_CARD_WIDTH);
+        float rawWidth = MathHelper.clamp(contentX + requiredRight + 14.0F, MIN_CARD_WIDTH, MAX_CARD_WIDTH);
+        float targetWidth = Math.round(rawWidth * 0.5F) * 2.0F;
         this.currentWidth = targetWidth;
 
-        float posX = parent.getX();
-        float posY = parent.getY();
+        float posX = Math.round(parent.getX());
+        float posY = Math.round(parent.getY());
         float scaledW = targetWidth * userScale;
         float scaledH = CARD_HEIGHT * userScale;
         float centerX = posX + scaledW * 0.5F;
@@ -236,16 +237,15 @@ public class MoonLightTargetHUD extends AbstractTargetHUDStyle {
         );
 
         if (!items.isEmpty()) {
-            float sepX = contentX + hpW + 5.0F;
+            float sepX = Math.round(contentX + hpW + 5.0F);
             TargetHudShader.drawRoundedRect(sepX, midY + 2.5F, 1.0F, 11.5F, 0.5F,
                     RenderUtil2.applyAlpha(ClientColors.LIGHT_GREYISH_BLUE.getColor(), 0.34F * alpha));
 
             float itemX = sepX + 5.0F;
             for (ItemStack stack : items) {
-                RenderUtil.renderItem(stack, Math.round(itemX), Math.round(midY + 0.5F), 14, 14);
+                this.renderEquipmentItem(target, stack, itemX, midY, 16.0F);
                 itemX += itemStep;
             }
-            GL11.glDisable(GL11.GL_LIGHTING);
         }
 
         // 4.3 底部纤细 SDF 圆角渐变血条（底边在 60.0F，与左侧头像底边 60.0F 严格齐平）

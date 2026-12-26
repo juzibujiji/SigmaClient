@@ -69,6 +69,7 @@ public class KillAura extends Module {
     private final NumberSetting<Float> rotationSpeed;
     private final BooleanSetting useRotationSpeed;
     private final BooleanSetting hitEvent;
+    private final BooleanSetting attackOnlyRotate;
     private final BooleanSetting grimkeepsprinttest;
     private final ModeSetting grimksm;
     private final ModeSetting noSwingMode;
@@ -96,6 +97,10 @@ public class KillAura extends Module {
     private float smoothYaw;
 
     private boolean isBlocking;
+    private boolean attackRotationActive;
+    private boolean pendingAttackAfterRotate;
+    private float preAttackYaw;
+    private float preAttackPitch;
 
     // Fields for JelloAI hit tracking
     private Entity lastAttackEntity = null;
@@ -154,6 +159,8 @@ public class KillAura extends Module {
         });
         this.registerSetting(new BooleanSetting("Cooldown", "Use attack cooldown (1.9+)", false));
         this.registerSetting(new NumberSetting<>("Cooldown Delay", "Delay value", 1f, 0f, 1f, 0.05f));
+        this.registerSetting(this.attackOnlyRotate = new BooleanSetting("Attack Only Rotate",
+                "Only rotate when attacking and rotate back afterwards", false));
         this.registerSetting(this.noSwingMode = new ModeSetting("No swing",
                 "None = vanilla, Spoof = hidden from you only, Grim = no swing at all",
                 0, "None", "Spoof", "Grim"));
@@ -224,6 +231,10 @@ public class KillAura extends Module {
                 .setBlockingState(mc.player.getHeldItem(Hand.MAIN_HAND).getItem() instanceof SwordItem
                         && mc.gameSettings.keyBindUseItem.isKeyDown());
         this.isBlocking = false;
+        this.attackRotationActive = false;
+        this.pendingAttackAfterRotate = false;
+        this.preAttackYaw = mc.player.rotationYaw;
+        this.preAttackPitch = mc.player.rotationPitch;
         this.currentSlot = -1;
         this.entityAnimation.clear();
 
@@ -247,6 +258,8 @@ public class KillAura extends Module {
         targetData = null;
         this.targets = null;
         isActive = false;
+        this.attackRotationActive = false;
+        this.pendingAttackAfterRotate = false;
 
         // Reset JelloAI rotations when KillAura is disabled
         if (rotationMode.currentValue.equals("JelloAI")) {
@@ -343,70 +356,60 @@ public class KillAura extends Module {
 
             if (this.targets != null && !this.targets.isEmpty()) {
                 this.attackTimer++;
-                /*
-                 * ModuleWithModuleSettings var5 = (ModuleWithModuleSettings)
-                 * Client.getInstance().getModuleManager().getModuleByClass(Criticals.class);
-                 * if (var5.isEnabled() &&
-                 * var5.getStringSettingValueByName("Type").equalsIgnoreCase("Minis")) {
-                 * this.handleCriticals(var1,
-                 * var5.method16726().getStringSettingValueByName("Mode"),
-                 * var5.method16726().getBooleanValueFromSetttingName("Avoid Fall Damage"));
-                 * }
-                 * 
-                 */
 
-                this.updateRotation();
+                if (!this.attackOnlyRotate.currentValue) {
+                    this.applyTargetRotation();
 
-                // Add JelloAI rotation handling
-                if (rotationMode.currentValue.equals("JelloAI") && targetEntity != null) {
-                    // Let JelloAI handle the rotations
-                    JelloAI.faceEntity(targetEntity);
-                    JelloAI.updateRotations();
+                    if (!this.hitEvent.currentValue) {
+                        attack();
+                    }
+                } else {
+                    boolean directAttackMode = rotationMode.currentValue.equals("Grim1.17")
+                            || rotationMode.currentValue.equals("None");
 
-                    // Publish the final value from this tick to every rotation consumer.
-                    this.currentRotation.yaw = JelloAI.getCurrentYaw();
-                    this.currentRotation.pitch = JelloAI.getCurrentPitch();
+                    if (!this.hitEvent.currentValue && !directAttackMode) {
+                        if (this.pendingAttackAfterRotate) {
+                            attack();
+                            if (this.attackTimer == 0) {
+                                this.pendingAttackAfterRotate = false;
+                                this.rotateBackToPlayer();
+                            } else if (this.shouldRotateForAttack(false)) {
+                                this.beginAttackRotationIfNeeded();
+                                this.applyTargetRotation();
+                            } else {
+                                this.pendingAttackAfterRotate = false;
+                                this.rotateBackToPlayer();
+                            }
+                        } else if (this.shouldRotateForAttack(true)) {
+                            this.beginAttackRotationIfNeeded();
+                            this.applyTargetRotation();
+                            this.pendingAttackAfterRotate = true;
+                        } else {
+                            this.rotateBackToPlayer();
+                        }
+                    } else {
+                        this.pendingAttackAfterRotate = false;
+                        if (this.shouldRotateForAttack(this.hitEvent.currentValue)) {
+                            if (!directAttackMode) {
+                                this.beginAttackRotationIfNeeded();
+                            }
+                            this.applyTargetRotation();
+                        } else {
+                            this.rotateBackToPlayer();
+                        }
 
-                    // Publish rotations through the standard RotationManager pipeline
-                    this.publishRotations(this.currentRotation.yaw, this.currentRotation.pitch);
-                } else if (eventUpdateYaw - mc.player.rotationYaw != 0.0F
-                        && (rotationMode.currentValue.equals("Test1") || rotationMode.currentValue.equals("Test"))
-                        && mc.player.ticksExisted % 50 == 0) {
-                    this.currentRotation.yaw = eventUpdateYaw;
-                    this.currentRotation.pitch = eventUpdatePitch;
-                }
-
-                // Only apply GCD and rotation limits if not using JelloAI
-                if (!rotationMode.currentValue.equals("JelloAI") && !rotationMode.currentValue.equals("Grim1.17")) {
-                    float hSpeed = rotationSpeed.currentValue;
-                    float vSpeed = rotationSpeed.currentValue;
-
-                    Rotation lastCopy = new Rotation(lastRotation.yaw, lastRotation.pitch);
-                    Rotation currentCopy = new Rotation(currentRotation.yaw, currentRotation.pitch);
-                    Rotation limit = !useRotationSpeed.currentValue
-                            ? currentCopy
-                            : RotationUtils.limitAngleChange(lastCopy, currentCopy, hSpeed, vSpeed);
-
-                    float[] limitedRotation = new float[] { limit.yaw, limit.pitch };
-                    float[] oldRots = { mc.player.lastReportedYaw, mc.player.lastReportedPitch };
-
-                    currentRotation.yaw = RotationUtils.gcdFix(limitedRotation, oldRots)[0];
-                    currentRotation.pitch = RotationUtils.gcdFix(limitedRotation, oldRots)[1];
-
-                    this.publishRotations(currentRotation.yaw, currentRotation.pitch);
-                }
-
-                mc.gameRenderer.getMouseOver(1.0F); // might fix issue with slow raytrace update
-
-                if (!this.hitEvent.currentValue) {
-                    //mc.getConnection().getNetworkManager().sendPacket(new CHeldItemChangePacket((mc.player.inventory.currentItem + 1) % 9));
-                    //mc.getConnection().getNetworkManager().sendPacket(new CHeldItemChangePacket(mc.player.inventory.currentItem));
-                    attack();
+                        if (!this.hitEvent.currentValue) {
+                            attack();
+                        }
+                    }
                 }
 
                 if (attackCooldown > 0) {
                     attackCooldown--;
                 }
+            } else if (this.attackOnlyRotate.currentValue && this.attackRotationActive) {
+                this.pendingAttackAfterRotate = false;
+                this.rotateBackToPlayer();
             }
         }
     }
@@ -479,12 +482,15 @@ public class KillAura extends Module {
             return;
         }
 
-        if (targetData != null && !this.getBooleanValueFromSettingName("Silent")
+        if ((targetData != null || (this.attackOnlyRotate.currentValue && this.attackRotationActive))
+                && (!this.attackOnlyRotate.currentValue || this.attackRotationActive)
+                && !this.getBooleanValueFromSettingName("Silent")
                 && !this.rotationMode.currentValue.equals("None")) {
+            float yawDiff = RotationUtils.wrapAngleDifference(this.lastRotation.yaw, this.currentRotation.yaw);
             float var4 = MathHelper.wrapAngleTo180_float(this.lastRotation.yaw
-                    + (this.currentRotation.yaw - this.lastRotation.yaw) * mc.getRenderPartialTicks());
-            float var5 = MathHelper.wrapAngleTo180_float(this.lastRotation.pitch
-                    + (this.currentRotation.pitch - this.lastRotation.pitch) * mc.getRenderPartialTicks());
+                    + yawDiff * mc.getRenderPartialTicks());
+            float var5 = MathHelper.clamp(this.lastRotation.pitch
+                    + (this.currentRotation.pitch - this.lastRotation.pitch) * mc.getRenderPartialTicks(), -90.0F, 90.0F);
             mc.player.rotationYaw = var4;
             mc.player.rotationPitch = var5;
         }
@@ -596,8 +602,10 @@ public class KillAura extends Module {
                 this.attackTimer = (int) autoBlock.getCpsTiming(0);
                 this.animationTimer = 0;
                 isActive = false;
-                this.currentRotation.yaw = mc.player.rotationYaw;
-                this.currentRotation.pitch = mc.player.rotationPitch;
+                if (!(this.attackOnlyRotate.currentValue && this.attackRotationActive)) {
+                    this.currentRotation.yaw = mc.player.rotationYaw;
+                    this.currentRotation.pitch = mc.player.rotationPitch;
+                }
                 rotation.yaw = this.currentRotation.yaw;
                 rotation.pitch = this.currentRotation.pitch;
                 this.targetPitch = -1.0F;
@@ -684,8 +692,10 @@ public class KillAura extends Module {
             this.attackTimer = (int) autoBlock.getCpsTiming(0);
             this.animationTimer = 0;
             isActive = false;
-            this.currentRotation.yaw = mc.player.rotationYaw;
-            this.currentRotation.pitch = mc.player.rotationPitch;
+            if (!(this.attackOnlyRotate.currentValue && this.attackRotationActive)) {
+                this.currentRotation.yaw = mc.player.rotationYaw;
+                this.currentRotation.pitch = mc.player.rotationPitch;
+            }
             rotation.yaw = this.currentRotation.yaw;
             rotation.pitch = this.currentRotation.pitch;
             this.targetPitch = -1.0F;
@@ -699,6 +709,9 @@ public class KillAura extends Module {
 
         Rotation advancedRotation = RotationUtils.getAdvancedRotation(entity,
                 !this.getBooleanValueFromSettingName("Through walls"));
+        if (advancedRotation == null) {
+            advancedRotation = RotationUtils.getRotationsToPosition(RotationUtils.getEntityPosition(entity));
+        }
         float targetYawDifference = RotationUtils.wrapAngleDifference(this.currentRotation.yaw, advancedRotation.yaw);
         float targetPitchDifference = advancedRotation.pitch - this.currentRotation.pitch;
 
@@ -790,6 +803,164 @@ public class KillAura extends Module {
         this.currentRotation.pitch = MathHelper.clamp(this.currentRotation.pitch, -90.0F, 90.0F);
     }
 
+    private void beginAttackRotationIfNeeded() {
+        if (!this.attackRotationActive) {
+            this.preAttackYaw = mc.player.rotationYaw;
+            this.preAttackPitch = mc.player.rotationPitch;
+            this.currentRotation.yaw = mc.player.rotationYaw;
+            this.currentRotation.pitch = mc.player.rotationPitch;
+            this.lastRotation.yaw = mc.player.rotationYaw;
+            this.lastRotation.pitch = mc.player.rotationPitch;
+            this.attackRotationActive = true;
+        }
+    }
+
+    private void applyTargetRotation() {
+        this.updateRotation();
+
+        if (rotationMode.currentValue.equals("JelloAI") && targetEntity != null) {
+            JelloAI.faceEntity(targetEntity);
+            JelloAI.updateRotations();
+
+            this.currentRotation.yaw = JelloAI.getCurrentYaw();
+            this.currentRotation.pitch = JelloAI.getCurrentPitch();
+
+            this.publishRotations(this.currentRotation.yaw, this.currentRotation.pitch);
+        } else if (eventUpdateYaw - mc.player.rotationYaw != 0.0F
+                && (rotationMode.currentValue.equals("Test1") || rotationMode.currentValue.equals("Test"))
+                && mc.player.ticksExisted % 50 == 0) {
+            this.currentRotation.yaw = eventUpdateYaw;
+            this.currentRotation.pitch = eventUpdatePitch;
+        }
+
+        if (!rotationMode.currentValue.equals("JelloAI") && !rotationMode.currentValue.equals("Grim1.17")) {
+            float hSpeed = rotationSpeed.currentValue;
+            float vSpeed = rotationSpeed.currentValue;
+
+            Rotation lastCopy = new Rotation(lastRotation.yaw, lastRotation.pitch);
+            Rotation currentCopy = new Rotation(currentRotation.yaw, currentRotation.pitch);
+            Rotation limit = !useRotationSpeed.currentValue
+                    ? currentCopy
+                    : RotationUtils.limitAngleChange(lastCopy, currentCopy, hSpeed, vSpeed);
+
+            float[] limitedRotation = new float[] { limit.yaw, limit.pitch };
+            float[] oldRots = { mc.player.lastReportedYaw, mc.player.lastReportedPitch };
+
+            currentRotation.yaw = RotationUtils.gcdFix(limitedRotation, oldRots)[0];
+            currentRotation.pitch = RotationUtils.gcdFix(limitedRotation, oldRots)[1];
+
+            this.publishRotations(currentRotation.yaw, currentRotation.pitch);
+        }
+
+        mc.gameRenderer.getMouseOver(1.0F);
+    }
+
+    private void rotateBackToPlayer() {
+        boolean silent = this.getBooleanValueFromSettingName("Silent");
+        if (!this.attackRotationActive) {
+            this.lastRotation.yaw = mc.player.rotationYaw;
+            this.lastRotation.pitch = mc.player.rotationPitch;
+            this.currentRotation.yaw = mc.player.rotationYaw;
+            this.currentRotation.pitch = mc.player.rotationPitch;
+            return;
+        }
+
+        float backYaw = silent ? mc.player.rotationYaw : this.preAttackYaw;
+        float backPitch = MathHelper.clamp(silent ? mc.player.rotationPitch : this.preAttackPitch, -90.0F, 90.0F);
+
+        this.lastRotation.yaw = this.currentRotation.yaw;
+        this.lastRotation.pitch = this.currentRotation.pitch;
+
+        float yawDiff = Math.abs(RotationUtils.wrapAngleDifference(this.currentRotation.yaw, backYaw));
+        float pitchDiff = Math.abs(backPitch - this.currentRotation.pitch);
+        float maxStep = this.rotationSpeed.currentValue;
+
+        if (!this.useRotationSpeed.currentValue
+                || rotationMode.currentValue.equals("Grim1.17")
+                || rotationMode.currentValue.equals("None")
+                || (yawDiff <= maxStep && pitchDiff <= maxStep)) {
+            this.currentRotation.yaw = backYaw;
+            this.currentRotation.pitch = backPitch;
+            if (!silent) {
+                mc.player.rotationYaw = backYaw;
+                mc.player.rotationPitch = backPitch;
+            }
+            if (!rotationMode.currentValue.equals("Grim1.17") && !rotationMode.currentValue.equals("None")) {
+                this.publishRotations(backYaw, backPitch);
+            }
+            this.attackRotationActive = false;
+            this.pendingAttackAfterRotate = false;
+        } else {
+            Rotation lastCopy = new Rotation(this.lastRotation.yaw, this.lastRotation.pitch);
+            Rotation targetCopy = new Rotation(backYaw, backPitch);
+            Rotation limit = RotationUtils.limitAngleChange(lastCopy, targetCopy, maxStep, maxStep);
+
+            float[] limitedRotation = new float[] { limit.yaw, limit.pitch };
+            float[] oldRots = { mc.player.lastReportedYaw, mc.player.lastReportedPitch };
+
+            this.currentRotation.yaw = RotationUtils.gcdFix(limitedRotation, oldRots)[0];
+            this.currentRotation.pitch = MathHelper.clamp(RotationUtils.gcdFix(limitedRotation, oldRots)[1], -90.0F, 90.0F);
+            this.publishRotations(this.currentRotation.yaw, this.currentRotation.pitch);
+        }
+
+        mc.gameRenderer.getMouseOver(1.0F);
+    }
+
+    private boolean shouldRotateForAttack(boolean nextTickAttack) {
+        if (targetData == null || !(targetData.getEntity() instanceof LivingEntity)) {
+            return false;
+        }
+
+        LivingEntity entity = (LivingEntity) targetData.getEntity();
+        if (mc.player.getDistanceToEntityBox(entity) > this.getNumberValueBySettingName("Range")) {
+            return false;
+        }
+
+        if (this.attackTimer < autoBlock.getCpsTiming(0)) {
+            return false;
+        }
+
+        if (this.getBooleanValueFromSettingName("Disable on use") && mc.player.isHandActive()) {
+            return false;
+        }
+
+        if (this.getBooleanValueFromSettingName("Cooldown")) {
+            float adjustTicks = nextTickAttack ? 1.0F : 0.0F;
+            float cooldown19 = !((double) mc.player.getCooldownPeriod() < 1.26)
+                    ? mc.player.getCooledAttackStrength(adjustTicks)
+                    : 1.0F;
+            if (cooldown19 < this.getNumberValueBySettingName("Cooldown Delay")) {
+                return false;
+            }
+        }
+
+        if (this.getBooleanValueFromSettingName("Perfect Hit")) {
+            int maxHurtTime = nextTickAttack ? 3 : 2;
+            long elapsedLimit = nextTickAttack ? 850L : 900L;
+            if (entity.hurtTime > maxHurtTime && !perfectHitTimer.hasTimeElapsed(elapsedLimit)) {
+                return false;
+            }
+        }
+
+        if (this.getBooleanValueFromSettingName("Raytrace")) {
+            boolean throughWalls = this.getBooleanValueFromSettingName("Through walls");
+            Rotation idealRot = RotationUtils.getAdvancedRotation(entity, !throughWalls);
+            if (idealRot == null) {
+                return false;
+            }
+            List<LivingEntity> rayHits = BlockUtil.rayTraceEntitiesnolastpos(idealRot.yaw, idealRot.pitch, 3.0f, throughWalls);
+            if (this.getBooleanValueFromSettingName("RaytraceMultiAttack")) {
+                if (rayHits.isEmpty()) {
+                    return false;
+                }
+            } else if (!rayHits.contains(entity)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /**
      * KillAura always publishes its rotations through RotationManager; its CorrectMovement-gated
      * handlers apply them to the outgoing packet and the movement correction.
@@ -872,8 +1043,10 @@ public class KillAura extends Module {
                     List<LivingEntity> raytracelist = new ArrayList<>();
                     if (this.getBooleanValueFromSettingName("Raytrace")) {
                         //EntityRayTraceResult result = this.rayTraceWithKillAuraRotation(entity);
-                        if (this.hitEvent.currentValue) {
+                        if (this.hitEvent.currentValue || (this.attackOnlyRotate.currentValue && this.pendingAttackAfterRotate)) {
                             raytracelist = BlockUtil.rayTraceEntities(RotationCore.lastYaw, RotationCore.lastPitch, 3.0f, this.getBooleanValueFromSettingName("Through walls"));
+                        } else if (rotationMode.currentValue.equals("Grim1.17")) {
+                            raytracelist = BlockUtil.rayTraceEntitiesnolastpos(this.currentRotation.yaw, this.currentRotation.pitch, 3.0f, this.getBooleanValueFromSettingName("Through walls"));
                         } else {
                             raytracelist = BlockUtil.rayTraceEntitiesnolastpos(RotationCore.currentYaw, RotationCore.currentPitch, 3.0f, this.getBooleanValueFromSettingName("Through walls"));
                         }

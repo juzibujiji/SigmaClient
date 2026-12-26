@@ -15,10 +15,10 @@ public class DefaultVertexFormats
     public static final VertexFormatElement TEX_2SB = new VertexFormatElement(2, VertexFormatElement.Type.SHORT, VertexFormatElement.Usage.UV, 2);
     public static final VertexFormatElement NORMAL_3B = new VertexFormatElement(0, VertexFormatElement.Type.BYTE, VertexFormatElement.Usage.NORMAL, 3);
     public static final VertexFormatElement PADDING_1B = new VertexFormatElement(0, VertexFormatElement.Type.BYTE, VertexFormatElement.Usage.PADDING, 1);
-    public static VertexFormat BLOCK = new VertexFormat(ImmutableList.<VertexFormatElement>builder().add(POSITION_3F).add(COLOR_4UB).add(TEX_2F).add(TEX_2SB).add(NORMAL_3B).add(PADDING_1B).build());
-    public static VertexFormat ENTITY = new VertexFormat(ImmutableList.<VertexFormatElement>builder().add(POSITION_3F).add(COLOR_4UB).add(TEX_2F).add(TEX_2S).add(TEX_2SB).add(NORMAL_3B).add(PADDING_1B).build());
-    private static final VertexFormat BLOCK_VANILLA = BLOCK;
+    private static final VertexFormat BLOCK_VANILLA = new VertexFormat(ImmutableList.<VertexFormatElement>builder().add(POSITION_3F).add(COLOR_4UB).add(TEX_2F).add(TEX_2SB).add(NORMAL_3B).add(PADDING_1B).build());
     private static final VertexFormat BLOCK_SHADERS = SVertexFormat.makeExtendedFormatBlock(BLOCK_VANILLA);
+    public static VertexFormat BLOCK = BLOCK_SHADERS;
+    public static VertexFormat ENTITY = new VertexFormat(ImmutableList.<VertexFormatElement>builder().add(POSITION_3F).add(COLOR_4UB).add(TEX_2F).add(TEX_2S).add(TEX_2SB).add(NORMAL_3B).add(PADDING_1B).build());
     public static final int BLOCK_VANILLA_SIZE = BLOCK_VANILLA.getSize();
     public static final int BLOCK_SHADERS_SIZE = BLOCK_SHADERS.getSize();
 
@@ -42,7 +42,7 @@ public class DefaultVertexFormats
 
     public static void updateVertexFormats()
     {
-        if (Config.isShaders())
+        if (Config.isShaders() || net.optifine.shaders.Shaders.keepShaderVertexLayoutActive())
         {
             BLOCK = BLOCK_SHADERS;
         }

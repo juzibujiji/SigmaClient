@@ -4,6 +4,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mentalfrostbyte.jello.util.client.music.LrcParser;
+import com.mentalfrostbyte.jello.util.client.music.YrcParser;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -195,20 +197,33 @@ public class QQMusicApi {
         return tracks;
     }
 
+    /** Decrypted QQ Music lyrics bundle: primary QRC/LRC + optional translation LRC. */
+    public static class QQLyricsResult {
+        public final String primaryQrc;
+        public final String translationText;
+        public final List<YrcParser.YrcLine> yrcLines;
+        public final List<LrcParser.LyricLine> lines;
+
+        public QQLyricsResult(String primaryQrc, String translationText,
+                              List<YrcParser.YrcLine> yrcLines,
+                              List<LrcParser.LyricLine> lines) {
+            this.primaryQrc = primaryQrc;
+            this.translationText = translationText;
+            this.yrcLines = yrcLines;
+            this.lines = lines;
+        }
+
+        public boolean hasQrc() {
+            return this.yrcLines != null && !this.yrcLines.isEmpty();
+        }
+    }
+
     /**
-     * 获取指定歌曲的 QRC 逐词歌词（已解密的 QRC 文本）。
-     *
-     * <p>走老版 PC 客户端接口 {@code lyric_download.fcg}，返回一段 XML，
-     * 主歌词放在 {@code <content ...><![CDATA[ <hex> ]]></content>} 里，
-     * {@code <hex>} 为 3DES+zlib 加密的逐词 QRC（大写十六进制），
-     * 交由 {@link QQMusicDecoder#decryptLyrics(String)} 解密。该接口
-     * <b>只认数字 songId，不认 songmid</b>。若该曲无逐词 QRC，解密结果
-     * 不含逐词时间戳，调用方应据此回退。
-     *
-     * @param songId 歌曲数字 id
-     * @return 解密后的 QRC 文本（含 XML 外壳），失败返回 null
+     * Fetches and decrypts both primary QRC ({@code <content>}) and optional translation
+     * ({@code <contentts>} / {@code <contentt>}) from QQ Music's XML response, merging
+     * bilingual translations safely so malformed translation data never breaks primary lyrics.
      */
-    public static String fetchQrc(long songId) {
+    public static QQLyricsResult fetchLyricsBundle(long songId) {
         if (songId <= 0L) {
             return null;
         }
@@ -222,20 +237,110 @@ public class QQMusicApi {
                 return null;
             }
 
-            // 提取第一个 <![CDATA[ ... ]]>（主歌词的加密 hex）
-            String hex = extractFirstCdata(response);
-            if (hex == null || hex.isEmpty()) {
+            String primaryHex = extractTagCdata(response, "content");
+            if (primaryHex == null || primaryHex.isEmpty()) {
+                primaryHex = extractFirstCdata(response);
+            }
+            if (primaryHex == null || primaryHex.isEmpty()) {
                 return null;
             }
 
-            String decrypted = QQMusicDecoder.decryptLyrics(hex);
-            if (decrypted != null && !decrypted.isEmpty()) {
-                return decrypted;
+            String decryptedPrimary = QQMusicDecoder.decryptLyrics(primaryHex);
+            if (decryptedPrimary == null || decryptedPrimary.isEmpty()) {
+                return null;
             }
+
+            List<YrcParser.YrcLine> yrcLines = null;
+            List<LrcParser.LyricLine> primaryLines = new ArrayList<>();
+            if (YrcParser.isQrc(decryptedPrimary)) {
+                yrcLines = YrcParser.parseQrc(decryptedPrimary);
+                if (yrcLines != null) {
+                    for (YrcParser.YrcLine yl : yrcLines) {
+                        primaryLines.add(new LrcParser.LyricLine(yl.startTime, yl.content));
+                    }
+                }
+            } else {
+                primaryLines = LrcParser.parseLrc(decryptedPrimary);
+            }
+
+            String decryptedTrans = null;
+            try {
+                String transHex = extractTagCdata(response, "contentts");
+                if (transHex == null || transHex.isEmpty()) {
+                    transHex = extractTagCdata(response, "contentt");
+                }
+                if (transHex != null && !transHex.isEmpty()) {
+                    decryptedTrans = QQMusicDecoder.decryptLyrics(transHex);
+                    if (decryptedTrans != null && !decryptedTrans.trim().isEmpty() && !primaryLines.isEmpty()) {
+                        String unwrappedTrans = unwrapXmlLyricContent(decryptedTrans);
+                        List<LrcParser.LyricLine> transLines = LrcParser.parseLrc(unwrappedTrans);
+                        if ((transLines == null || transLines.isEmpty()) && YrcParser.isQrc(decryptedTrans)) {
+                            List<YrcParser.YrcLine> transQrc = YrcParser.parseQrc(decryptedTrans);
+                            transLines = new ArrayList<>();
+                            for (YrcParser.YrcLine tyl : transQrc) {
+                                if (!LrcParser.isIgnoredPlaceholder(tyl.content)) {
+                                    transLines.add(new LrcParser.LyricLine(tyl.startTime, tyl.content));
+                                }
+                            }
+                        }
+                        LrcParser.mergeTranslations(primaryLines, transLines);
+                    }
+                }
+            } catch (Exception transEx) {
+                System.err.println("[QQMusicApi] translation decrypt/parse skipped: " + transEx.getMessage());
+            }
+
+            return new QQLyricsResult(decryptedPrimary, decryptedTrans, yrcLines, primaryLines);
         } catch (Exception e) {
-            System.err.println("[QQMusicApi] fetchQrc failed: " + e.getMessage());
+            System.err.println("[QQMusicApi] fetchLyricsBundle failed: " + e.getMessage());
         }
         return null;
+    }
+
+    /**
+     * 获取指定歌曲的 QRC 逐词歌词（已解密的 QRC 文本）。
+     *
+     * @param songId 歌曲数字 id
+     * @return 解密后的 QRC 文本（含 XML 外壳），失败返回 null
+     */
+    public static String fetchQrc(long songId) {
+        QQLyricsResult bundle = fetchLyricsBundle(songId);
+        return bundle != null ? bundle.primaryQrc : null;
+    }
+
+    /** Extracts {@code <![CDATA[...]]>} inside a specific XML tag (e.g. {@code content}, {@code contentts}). */
+    private static String extractTagCdata(String xml, String tagName) {
+        if (xml == null || tagName == null) {
+            return null;
+        }
+        java.util.regex.Pattern pattern = java.util.regex.Pattern.compile(
+                "<" + tagName + "\\b[^>]*>\\s*<!\\[CDATA\\[(.*?)]]>\\s*</" + tagName + ">",
+                java.util.regex.Pattern.DOTALL | java.util.regex.Pattern.CASE_INSENSITIVE);
+        java.util.regex.Matcher matcher = pattern.matcher(xml);
+        if (matcher.find()) {
+            String content = matcher.group(1).trim();
+            return content.isEmpty() ? null : content;
+        }
+        return null;
+    }
+
+    private static String unwrapXmlLyricContent(String text) {
+        if (text == null) {
+            return "";
+        }
+        int idx = text.indexOf("LyricContent=");
+        if (idx < 0) {
+            return text;
+        }
+        int quoteStart = text.indexOf('"', idx);
+        if (quoteStart < 0) {
+            return text;
+        }
+        int quoteEnd = text.lastIndexOf('"');
+        if (quoteEnd <= quoteStart) {
+            return text;
+        }
+        return text.substring(quoteStart + 1, quoteEnd);
     }
 
     /** 提取响应中第一段 {@code <![CDATA[...]]>} 内容（去空白）。 */
