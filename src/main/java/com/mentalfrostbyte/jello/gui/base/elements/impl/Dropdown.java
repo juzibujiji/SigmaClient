@@ -248,6 +248,32 @@ public class Dropdown extends Element {
         return this.selectedIdx;
     }
 
+    public boolean isHoveringHeader() {
+        for (CustomGuiScreen child : this.getChildren()) {
+            if (child != null && child.isVisible() && child.method13298()
+                    && "dropdownButton".equals(child.getName())) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public String getHoveredOption() {
+        if (!this.method13657()) {
+            return null;
+        }
+
+        for (CustomGuiScreen child : this.getChildren()) {
+            if (child != null && child.isVisible() && child.method13298()
+                    && !"dropdownButton".equals(child.getName())) {
+                return child.getName();
+            }
+        }
+
+        return null;
+    }
+
     public void method13656(int var1) {
         this.selectedIdx = var1;
     }

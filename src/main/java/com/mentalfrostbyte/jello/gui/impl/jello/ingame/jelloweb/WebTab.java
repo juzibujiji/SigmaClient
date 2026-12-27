@@ -201,9 +201,16 @@ public final class WebTab {
             this.pendingUrl = url;
             manager.ensureTabBrowserCreated(this);
         }
+        WebView2Host wv2 = WebView2Host.getInstance();
+        if (wv2.isStarted()) {
+            wv2.navigate(url);
+        }
     }
 
     public void goBack() {
+        if (WebView2Host.getInstance().isStarted()) {
+            WebView2Host.getInstance().goBack();
+        }
         if (this.homeView && this.browser != null) {
             this.homeView = false;
             return;
@@ -214,12 +221,22 @@ public final class WebTab {
     }
 
     public void goForward() {
+        if (WebView2Host.getInstance().isStarted()) {
+            WebView2Host.getInstance().goForward();
+        }
         if (this.browser != null && !this.homeView && this.browser.canGoForward()) {
             this.browser.goForward();
         }
     }
 
     public void reloadOrStop() {
+        if (WebView2Host.getInstance().isStarted()) {
+            if (this.loading) {
+                WebView2Host.getInstance().stop();
+            } else {
+                WebView2Host.getInstance().reload();
+            }
+        }
         if (this.browser == null || this.homeView) {
             return;
         }

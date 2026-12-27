@@ -32,6 +32,7 @@ public class SettingPanel extends ScrollableContentPanel implements Class4342 {
     private boolean field21220;
     public int field21222 = 200;
     private final HashMap<Text, Setting> field21223 = new HashMap<Text, Setting>();
+    private final HashMap<Dropdown, ModeSetting> field21228 = new HashMap<>();
     public HashMap<Module, CustomGuiScreen> field21224 = new HashMap<Module, CustomGuiScreen>();
     public Animation field21225 = new Animation(114, 114);
     private String field21226 = "";
@@ -141,6 +142,7 @@ public class SettingPanel extends ScrollableContentPanel implements Class4342 {
                         ((ModeSetting) setting).getAvailableModes(),
                         ((ModeSetting) setting).getModeIndex());
                 this.field21223.put(var34, setting);
+                this.field21228.put(var42, (ModeSetting) setting);
                 setting.addObserver(var2x -> {
                     if (var42.getIndex() != ((ModeSetting) setting).getModeIndex()) {
                         var42.method13656(((ModeSetting) setting).getModeIndex());
@@ -604,14 +606,41 @@ public class SettingPanel extends ScrollableContentPanel implements Class4342 {
     @Override
     public void draw(float partialTicks) {
         boolean var4 = false;
+        ModuleWithModuleSettings var5 = this.module instanceof ModuleWithModuleSettings
+                ? (ModuleWithModuleSettings) this.module : null;
 
         for (Entry var6 : this.field21223.entrySet()) {
             Text var7 = (Text) var6.getKey();
             Setting var8 = (Setting) var6.getValue();
             if (var7.method13298() && var7.isVisible()) {
                 var4 = true;
-                this.field21226 = var8.getDescription();
                 this.field21227 = var8.getName();
+                if (var5 != null && var8 instanceof ModeSetting && var8 == var5.modeSetting) {
+                    this.field21226 = var5.getOriginalDescription();
+                } else {
+                    this.field21226 = var8.getDescription();
+                }
+                break;
+            }
+        }
+
+        if (!var4 && var5 != null) {
+            for (Entry<Dropdown, ModeSetting> var6 : this.field21228.entrySet()) {
+                Dropdown var7 = var6.getKey();
+                ModeSetting var8 = var6.getValue();
+                if (var8 != var5.modeSetting || !var7.isVisible()) {
+                    continue;
+                }
+
+                String var9 = var7.getHoveredOption();
+                if (var9 == null && !var7.method13298() && !var7.isHoveringHeader()) {
+                    continue;
+                }
+
+                String var10 = var5.getModeDescription(var9 != null ? var9 : var8.getCurrentValue());
+                var4 = true;
+                this.field21227 = var8.getName();
+                this.field21226 = var10 != null ? var10 : var8.getDescription();
                 break;
             }
         }

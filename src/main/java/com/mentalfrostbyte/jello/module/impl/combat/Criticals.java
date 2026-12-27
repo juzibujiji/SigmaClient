@@ -13,6 +13,7 @@ public class Criticals extends ModuleWithModuleSettings {
                 new MinisCriticals(),
                 new PacketCriticals(),
                 new NoGroundCriticals(),
+                new LegitCriticals(),
                 new HoverCriticals(),
                 new MinemenCriticals(),
                 new AAC4Criticals()

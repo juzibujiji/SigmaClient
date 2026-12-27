@@ -14,6 +14,7 @@ public enum EnumShaderOption
     SHADER_PACK("of.options.shaders.SHADER_PACK", "shaderPack", ""),
     TWEAK_BLOCK_DAMAGE("of.options.shaders.TWEAK_BLOCK_DAMAGE", "tweakBlockDamage", "false"),
     SHADOW_CLIP_FRUSTRUM("of.options.shaders.SHADOW_CLIP_FRUSTRUM", "shadowClipFrustrum", "true"),
+    DYNAMIC_RESOLUTION("of.options.shaders.DYNAMIC_RESOLUTION", "dynamicResolution", "false"),
     TEX_MIN_FIL_B("of.options.shaders.TEX_MIN_FIL_B", "TexMinFilB", "0"),
     TEX_MIN_FIL_N("of.options.shaders.TEX_MIN_FIL_N", "TexMinFilN", "0"),
     TEX_MIN_FIL_S("of.options.shaders.TEX_MIN_FIL_S", "TexMinFilS", "0"),

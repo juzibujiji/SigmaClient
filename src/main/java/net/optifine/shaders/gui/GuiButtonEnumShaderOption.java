@@ -56,6 +56,9 @@ public class GuiButtonEnumShaderOption extends GuiButtonOF
             case SHADOW_CLIP_FRUSTRUM:
                 return s + GuiShaders.toStringOnOff(Shaders.configShadowClipFrustrum);
 
+            case DYNAMIC_RESOLUTION:
+                return s + GuiShaders.toStringOnOff(Shaders.configDynamicResolution);
+
             case TWEAK_BLOCK_DAMAGE:
                 return s + GuiShaders.toStringOnOff(Shaders.configTweakBlockDamage);
 

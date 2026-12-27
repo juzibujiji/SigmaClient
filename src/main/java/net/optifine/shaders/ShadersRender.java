@@ -4,6 +4,7 @@ import com.mojang.blaze3d.matrix.MatrixStack;
 import com.mojang.blaze3d.platform.GLX;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.vertex.IVertexBuilder;
+import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.Iterator;
 import java.util.List;
@@ -35,6 +36,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.vector.Matrix3f;
 import net.minecraft.util.math.vector.Matrix4f;
 import net.minecraft.util.math.vector.Vector3d;
+import net.minecraft.util.math.vector.Vector3f;
 import net.minecraft.util.math.vector.Vector3i;
 import net.minecraft.world.chunk.Chunk;
 import net.optifine.reflect.Reflector;
@@ -197,6 +199,39 @@ public class ShadersRender
         }
     }
 
+    private static final ClippingHelperShadow SHADOW_CULLER = new ClippingHelperShadow();
+
+    private static Matrix4f toMatrix(FloatBuffer buffer)
+    {
+        float[] values = new float[16];
+        buffer.position(0);
+        buffer.get(values);
+        buffer.position(0);
+        Matrix4f matrix = new Matrix4f(values);
+        matrix.transpose();
+        return matrix;
+    }
+
+    private static void updateShadowCuller(ClippingHelperShadow culler, Minecraft minecraft, ActiveRenderInfo activeRenderInfo, float partialTicks)
+    {
+        Matrix4f shadowView = toMatrix(Shaders.shadowModelView);
+        Matrix4f shadowProjection = toMatrix(Shaders.shadowProjection);
+        MatrixStack mainViewStack = new MatrixStack();
+        mainViewStack.rotate(Vector3f.XP.rotationDegrees(activeRenderInfo.getPitch()));
+        mainViewStack.rotate(Vector3f.YP.rotationDegrees(activeRenderInfo.getYaw() + 180.0F));
+        Matrix4f mainView = mainViewStack.getLast().getMatrix();
+        Matrix4f mainProjection = minecraft.gameRenderer.getProjectionMatrix(activeRenderInfo, partialTicks, true);
+        float[] inverse = new float[16];
+        Shaders.shadowModelViewInverse.position(0);
+        Shaders.shadowModelViewInverse.get(inverse);
+        Shaders.shadowModelViewInverse.position(0);
+        float lightX = inverse[8];
+        float lightY = inverse[9];
+        float lightZ = inverse[10];
+        culler.update(shadowView, shadowProjection, mainView, mainProjection, lightX, lightY, lightZ,
+                Shaders.isAdvancedShadowCullingEnabled());
+    }
+
     public static void renderShadowMap(GameRenderer entityRenderer, ActiveRenderInfo activeRenderInfo, int pass, float partialTicks, long finishTimeNano)
     {
         if (Shaders.usedShadowDepthBuffers > 0 && --Shaders.shadowPassCounter <= 0)
@@ -236,7 +271,18 @@ public class ShadersRender
             GL30.glClear(Shaders.usedShadowColorBuffers != 0 ? 16640 : 256);
             Shaders.checkGLError("shadow clear");
             minecraft.getProfiler().endStartSection("shadow frustum");
-            ClippingHelper clippinghelper = new ClippingHelperDummy();
+            ClippingHelper clippinghelper;
+
+            if (Shaders.configShadowClipFrustrum)
+            {
+                updateShadowCuller(SHADOW_CULLER, minecraft, activeRenderInfo, partialTicks);
+                clippinghelper = SHADOW_CULLER;
+            }
+            else
+            {
+                clippinghelper = new ClippingHelperDummy();
+            }
+
             minecraft.getProfiler().endStartSection("shadow culling");
             Vector3d vector3d = activeRenderInfo.getProjectedView();
             clippinghelper.setCameraPosition(vector3d.x, vector3d.y, vector3d.z);

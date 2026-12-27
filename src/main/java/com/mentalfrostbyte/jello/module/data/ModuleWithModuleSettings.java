@@ -186,6 +186,27 @@ public class ModuleWithModuleSettings extends com.mentalfrostbyte.jello.module.M
         }
     }
 
+    public String getOriginalDescription() {
+        return super.getDescription();
+    }
+
+    public String getModeDescription(String modeName) {
+        for (Module module : this.moduleArray) {
+            if (module.getName().equals(modeName)) {
+                return module.getDescription();
+            }
+        }
+
+        return null;
+    }
+
+    @Override
+    public String getDescription() {
+        com.mentalfrostbyte.jello.module.Module active = this.parentModule != null
+                ? this.parentModule : this.getModWithTypeSetToName();
+        return active != null ? active.getDescription() : super.getDescription();
+    }
+
     @Override
     public void initialize() {
         super.initialize();

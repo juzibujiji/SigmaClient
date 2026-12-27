@@ -268,6 +268,15 @@ of.options.shaders.OLD_LIGHTING.tooltip.6=by vanilla to the block sides.
 of.options.shaders.OLD_LIGHTING.tooltip.7=Shader packs which use shadows usually provide 
 of.options.shaders.OLD_LIGHTING.tooltip.8=much better lighting depending on the sun position.
 
+of.options.shaders.DYNAMIC_RESOLUTION=Dynamic Resolution
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.1=Dynamic Resolution
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.2=  OFF - (default) always keep Render Quality as
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.3=        configured. No change to image quality.
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.4=  ON - automatically lowers the internal shader
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.5=       resolution when FPS drops below the limit,
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.6=       and restores it when there is headroom.
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.7=Disabled automatically while VSync is on.
+
 of.options.shaders.DOWNLOAD=Download Shaders
 of.options.shaders.DOWNLOAD.tooltip.1=Download Shaders
 of.options.shaders.DOWNLOAD.tooltip.2= 

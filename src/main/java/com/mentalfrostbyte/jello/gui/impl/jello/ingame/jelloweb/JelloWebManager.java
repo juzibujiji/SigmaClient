@@ -558,21 +558,6 @@ public final class JelloWebManager {
             });
         });
 
-        Thread highFreqPump = new Thread(() -> {
-            while (!this.shuttingDown.get()) {
-                try {
-                    long sleepMs = this.screenActivelyOpen ? 4L : 25L;
-                    Thread.sleep(sleepMs);
-                    pumpCefMessageLoopImmediate();
-                } catch (InterruptedException ie) {
-                    break;
-                } catch (Throwable ignored) {
-                }
-            }
-        }, "JelloWeb-LowLatency-Pump");
-        highFreqPump.setDaemon(true);
-        highFreqPump.setPriority(Thread.NORM_PRIORITY + 1);
-        highFreqPump.start();
     }
 
     public void pumpCefMessageLoopImmediate() {
@@ -807,6 +792,15 @@ public final class JelloWebManager {
         return this.errorMessage;
     }
 
+    /** Called when the native WebView2 backend reports that it could not start: fall back to the bundled JCEF engine. */
+    public void switchToCefFallback() {
+        WebView2Host.log("switchToCefFallback");
+        if (this.cefClient == null) {
+            this.initState = CefInitState.UNINITIALIZED;
+            ensureInitialized();
+        }
+    }
+
     public void retryInitialization() {
         if (this.initState == CefInitState.FAILED) {
             this.initStarted.set(false);
@@ -838,6 +832,13 @@ public final class JelloWebManager {
         if (this.shuttingDown.get() || this.initState == CefInitState.READY) {
             return;
         }
+        if (WebView2Host.isSupported()) {
+            this.initState = CefInitState.READY;
+            this.statusMessage = "Browser Ready";
+            WebView2Host.log("ensureInitialized: using WebView2 backend");
+            return;
+        }
+        WebView2Host.log("ensureInitialized: WebView2 unavailable, falling back to JCEF");
         if (!this.initStarted.compareAndSet(false, true)) {
             return;
         }
@@ -865,7 +866,6 @@ public final class JelloWebManager {
             if (!profileDir.exists()) {
                 profileDir.mkdirs();
             }
-            pruneOversizedDiskCacheOnly(profileDir);
 
             CefAppBuilder builder = new CefAppBuilder();
             builder.setInstallDir(bundleDir);
@@ -1049,8 +1049,6 @@ public final class JelloWebManager {
 
             @Override
             public void onFullscreenModeChange(CefBrowser browser, boolean fullscreen) {
-                // Clicking HTML5 video player fullscreen button smoothly maximizes/restores JelloWeb!
-                maximized = fullscreen;
             }
 
             @Override
@@ -1397,6 +1395,9 @@ public final class JelloWebManager {
         if (tab == null || tab.getBrowser() != null || this.shuttingDown.get()) {
             return;
         }
+        if (WebView2Host.isSupported()) {
+            return;
+        }
         if (this.initState != CefInitState.READY || this.cefClient == null) {
             ensureInitialized();
             return;
@@ -1526,11 +1527,115 @@ public final class JelloWebManager {
         return d;
     }
 
+    private final Set<String> visitedCookieHosts = Collections.synchronizedSet(new LinkedHashSet<>());
+    private boolean cookieHostsLoaded;
+
+    private File cookieHostsFile() {
+        return new File(new File(Client.getInstance().file, "jelloweb"), "cookie-hosts.txt");
+    }
+
+    private void loadVisitedCookieHosts() {
+        if (this.cookieHostsLoaded) {
+            return;
+        }
+        this.cookieHostsLoaded = true;
+        try {
+            File f = this.cookieHostsFile();
+            if (f.isFile()) {
+                for (String line : java.nio.file.Files.readAllLines(f.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+                    String host = normalizeCookieSiteKey(line);
+                    if (!host.isEmpty()) {
+                        this.visitedCookieHosts.add(host);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void saveVisitedCookieHosts() {
+        try {
+            File f = this.cookieHostsFile();
+            File dir = f.getParentFile();
+            if (dir != null) {
+                dir.mkdirs();
+            }
+            StringBuilder sb = new StringBuilder();
+            synchronized (this.visitedCookieHosts) {
+                for (String host : this.visitedCookieHosts) {
+                    sb.append(host).append('\n');
+                }
+            }
+            java.nio.file.Files.write(f.toPath(), sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Remembers the host of every page the user visits so the WebView2 cookie cleaner can enumerate its sites. */
+    public void recordVisitedUrl(String url) {
+        try {
+            if (url == null || url.isEmpty()) {
+                return;
+            }
+            this.loadVisitedCookieHosts();
+            String host = normalizeCookieSiteKey(BookmarkManager.extractHost(url));
+            if (!host.isEmpty() && this.visitedCookieHosts.add(host)) {
+                this.saveVisitedCookieHosts();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private List<String> collectKnownHosts() {
+        Set<String> hosts = new LinkedHashSet<>();
+        this.loadVisitedCookieHosts();
+        synchronized (this.visitedCookieHosts) {
+            hosts.addAll(this.visitedCookieHosts);
+        }
+        try {
+            for (BookmarkManager.BookmarkEntry b : getBookmarkManager().getBookmarks()) {
+                String h = normalizeCookieSiteKey(BookmarkManager.extractHost(b.url));
+                if (!h.isEmpty()) {
+                    hosts.add(h);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            for (WebTab tab : getTabs()) {
+                String u = tab.getEffectiveUrl();
+                if (u != null && !u.isEmpty()) {
+                    String h = normalizeCookieSiteKey(BookmarkManager.extractHost(u));
+                    if (!h.isEmpty()) {
+                        hosts.add(h);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return new ArrayList<>(hosts);
+    }
+
     /**
      * Asynchronously enumerates all stored Chromium cookies grouped by website domain.
      */
     public void scanCookieSitesAsync(Consumer<List<CookieSiteEntry>> onComplete) {
         if (onComplete == null) {
+            return;
+        }
+        if (WebView2Host.isSupported()) {
+            final List<String> hosts = collectKnownHosts();
+            WebView2Host.getInstance().scanCookieSites(hosts, counts ->
+                    net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                        List<CookieSiteEntry> out = new ArrayList<>();
+                        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+                            if (e.getValue() != null && e.getValue() > 0) {
+                                out.add(new CookieSiteEntry(e.getKey(), e.getValue(),
+                                        Collections.singletonList(e.getKey()), ""));
+                            }
+                        }
+                        onComplete.accept(out);
+                    }));
             return;
         }
         if (this.initState != CefInitState.READY) {
@@ -1653,6 +1758,12 @@ public final class JelloWebManager {
             }
         }
 
+        if (WebView2Host.isSupported()) {
+            Runnable done = onComplete == null ? null : () -> net.minecraft.client.Minecraft.getInstance().execute(onComplete);
+            WebView2Host.getInstance().deleteCookiesForHosts(new ArrayList<>(normalizedTargets), done);
+            return;
+        }
+
         try {
             CefCookieManager cm = CefCookieManager.getGlobalManager();
             if (cm != null) {
@@ -1763,6 +1874,12 @@ public final class JelloWebManager {
     public void shutdown() {
         if (!this.shuttingDown.compareAndSet(false, true)) {
             return;
+        }
+        if (WebView2Host.isSupported()) {
+            try {
+                WebView2Host.getInstance().dispose();
+            } catch (Throwable ignored) {
+            }
         }
         try {
             this.aacDecodePool.shutdownNow();

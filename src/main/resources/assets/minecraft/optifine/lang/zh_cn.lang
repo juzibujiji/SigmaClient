@@ -269,6 +269,13 @@ of.options.shaders.OLD_LIGHTING.tooltip.6=在这种情况下，方块各面的�
 of.options.shaders.OLD_LIGHTING.tooltip.7=使用阴影的光影包通常会提供
 of.options.shaders.OLD_LIGHTING.tooltip.8=更好的、取决于太阳位置的照明。
 
+of.options.shaders.DYNAMIC_RESOLUTION=动态分辨率
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.1=动态分辨率
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.2=  关 - （默认）始终使用设定的渲染质量，画质不变。
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.3=  开 - 帧率低于帧率上限时自动降低光影
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.4=       内部渲染分辨率，帧率有余量时恢复。
+of.options.shaders.DYNAMIC_RESOLUTION.tooltip.5=开启垂直同步时自动停用。
+
 of.options.shaders.DOWNLOAD=光影下载
 of.options.shaders.DOWNLOAD.tooltip.1=下载光影
 of.options.shaders.DOWNLOAD.tooltip.2= 

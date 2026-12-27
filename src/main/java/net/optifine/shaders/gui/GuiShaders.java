@@ -69,6 +69,7 @@ public class GuiShaders extends GuiScreenOF
         this.addButton(new GuiButtonEnumShaderOption(EnumShaderOption.HAND_DEPTH_MUL, k, 5 * i1 + l, i, j));
         this.addButton(new GuiButtonEnumShaderOption(EnumShaderOption.OLD_HAND_LIGHT, k, 6 * i1 + l, i, j));
         this.addButton(new GuiButtonEnumShaderOption(EnumShaderOption.OLD_LIGHTING, k, 7 * i1 + l, i, j));
+        this.addButton(new GuiButtonEnumShaderOption(EnumShaderOption.DYNAMIC_RESOLUTION, k, 8 * i1 + l, i, j));
         int k1 = Math.min(150, j1 / 2 - 10);
         int l1 = j1 / 4 - k1 / 2;
         int i2 = this.height - 25;
@@ -225,6 +226,11 @@ public class GuiShaders extends GuiScreenOF
                         Shaders.configShadowClipFrustrum = !Shaders.configShadowClipFrustrum;
                         guibuttonenumshaderoption.setMessage("ShadowClipFrustrum: " + toStringOnOff(Shaders.configShadowClipFrustrum));
                         ShadersTex.updateTextureMinMagFilter();
+                        break;
+
+                    case DYNAMIC_RESOLUTION:
+                        Shaders.setDynamicResolution(!Shaders.configDynamicResolution);
+                        break;
                 }
 
                 guibuttonenumshaderoption.updateButtonText();

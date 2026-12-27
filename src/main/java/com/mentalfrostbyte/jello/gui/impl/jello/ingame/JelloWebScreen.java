@@ -439,6 +439,8 @@ public class JelloWebScreen extends Screen {
         this.vpW = Math.max(64.0F, cardRight - this.vpX);
         this.vpH = Math.max(64.0F, cardBottom - this.vpY);
 
+        this.syncWebView2Overlay();
+
         // Right window controls: | — □ ×
         float rightCursor = this.cardX + this.cardW - 10.0F;
         this.winBtnY = this.cardY + (TOPBAR_H - this.winBtnH) * 0.5F;
@@ -2084,6 +2086,9 @@ public class JelloWebScreen extends Screen {
     @Override
     public void onClick2(int rawMouseX, int rawMouseY, int mouseButton) {
         super.onClick2(rawMouseX, rawMouseY, mouseButton);
+        if (com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.isSupported()) {
+            com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.getInstance().refocusParent();
+        }
 
         if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             this.addressInput.handleMouseRelease();
@@ -2414,6 +2419,8 @@ public class JelloWebScreen extends Screen {
                         } else {
                             b.reload();
                         }
+                    } else {
+                        com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.getInstance().reload();
                     }
                     return;
                 }
@@ -2470,48 +2477,6 @@ public class JelloWebScreen extends Screen {
                         browser.reload();
                     }
                     return;
-                }
-                // In JCEF OSR (windowless) mode, raw key events do not trigger native OS clipboard editing accelerators;
-                // invoke CefFrame's native C++ clipboard & undo methods directly EXCEPT on cloud gaming tabs (where Ctrl+C / Ctrl+A / Ctrl+Z are in-game crouch+action combos)!
-                if (ctrl && !alt && !isCloudGamingTab) {
-                    CefFrame targetFrame = browser.getFocusedFrame();
-                    if (targetFrame == null) {
-                        targetFrame = browser.getMainFrame();
-                    }
-                    if (targetFrame != null) {
-                        switch (keyCode) {
-                            case GLFW.GLFW_KEY_C -> {
-                                targetFrame.copy();
-                                return;
-                            }
-                            case GLFW.GLFW_KEY_V -> {
-                                targetFrame.paste();
-                                return;
-                            }
-                            case GLFW.GLFW_KEY_X -> {
-                                targetFrame.cut();
-                                return;
-                            }
-                            case GLFW.GLFW_KEY_A -> {
-                                targetFrame.selectAll();
-                                return;
-                            }
-                            case GLFW.GLFW_KEY_Z -> {
-                                if (shift) {
-                                    targetFrame.redo();
-                                } else {
-                                    targetFrame.undo();
-                                }
-                                return;
-                            }
-                            case GLFW.GLFW_KEY_Y -> {
-                                targetFrame.redo();
-                                return;
-                            }
-                            default -> {
-                            }
-                        }
-                    }
                 }
                 int mods = GlfwToAwtKeyMapper.pollGlfwModifiers(windowHandle, this.heldMouseButtonsMask);
                 GlfwToAwtKeyMapper.MappedKey mapped = GlfwToAwtKeyMapper.mapKey(keyCode, mods);
@@ -2786,6 +2751,8 @@ public class JelloWebScreen extends Screen {
     private void refreshCookieSites() {
         this.cookieScanLoading = true;
         this.webManager.scanCookieSitesAsync(sites -> {
+            com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.log(
+                    "cookie modal refresh sites=" + (sites == null ? -1 : sites.size()));
             this.cookieSites = sites != null ? sites : Collections.emptyList();
             Set<String> valid = new LinkedHashSet<>();
             for (JelloWebManager.CookieSiteEntry e : this.cookieSites) {
@@ -3269,12 +3236,167 @@ public class JelloWebScreen extends Screen {
         }
     }
 
+    private String webView2FocusedUrl = "";
+    private String webView2ShownUrl = null;
+    private double webView2ShownZoom = 1.0;
+
+    private com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.Listener createWebView2Listener() {
+        return new com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.Listener() {
+            @Override
+            public void onReady() {
+            }
+
+            @Override
+            public void onTitleChanged(String title) {
+                MC.execute(() -> {
+                    com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebTab tab = JelloWebScreen.this.webManager.getActiveTab();
+                    if (tab != null && title != null) {
+                        tab.setTitle(title);
+                    }
+                });
+            }
+
+            @Override
+            public void onNavigationChanged(String url, boolean canGoBack, boolean canGoForward) {
+                if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
+                    return;
+                }
+                MC.execute(() -> {
+                    com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebTab tab = JelloWebScreen.this.webManager.getActiveTab();
+                    if (tab != null) {
+                        tab.setCurrentUrl(url);
+                        tab.updateNavState(tab.isLoading(), canGoBack, canGoForward);
+                    }
+                    JelloWebScreen.this.webManager.recordVisitedUrl(url);
+                });
+            }
+
+            @Override
+            public void onUnavailable(String reason) {
+                com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.log("onUnavailable: " + reason);
+                MC.execute(() -> JelloWebScreen.this.webManager.switchToCefFallback());
+            }
+
+            @Override
+            public void onAcceleratorKey(int virtualKey, boolean ctrl, boolean alt, boolean shift) {
+                MC.execute(() -> {
+                    if (JelloWebScreen.this.closingCleanly) {
+                        return;
+                    }
+                    WebTab tab = JelloWebScreen.this.webManager.getActiveTab();
+                    if (virtualKey == 0x1B) {
+                        JelloWebScreen.this.minimizeToBackground();
+                    } else if (ctrl && virtualKey == 0x57) {
+                        int idx = JelloWebScreen.this.webManager.getActiveTabIndex();
+                        JelloWebScreen.this.webManager.closeTab(idx, true);
+                    } else if (virtualKey == 0x74 || (ctrl && virtualKey == 0x52)) {
+                        if (tab != null && !tab.isHomeView()) {
+                            tab.reloadOrStop();
+                        }
+                    } else if (ctrl && (virtualKey == 0xBB || virtualKey == 0x6B)) {
+                        JelloWebScreen.this.applyTabZoomDelta(tab, 0.5);
+                    } else if (ctrl && (virtualKey == 0xBD || virtualKey == 0x6D)) {
+                        JelloWebScreen.this.applyTabZoomDelta(tab, -0.5);
+                    } else if (ctrl && virtualKey == 0x30) {
+                        JelloWebScreen.this.resetTabZoom(tab);
+                    } else if (ctrl && virtualKey == 0x54) {
+                        JelloWebScreen.this.webManager.createNewTab(null, true);
+                    } else if (ctrl && virtualKey == 0x09) {
+                        int n = JelloWebScreen.this.webManager.getTabs().size();
+                        if (n > 1) {
+                            JelloWebScreen.this.webManager.setActiveTabIndex(
+                                    (JelloWebScreen.this.webManager.getActiveTabIndex() + 1) % n);
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onNewWindowRequested(String url) {
+                if (url == null || url.isEmpty()) {
+                    return;
+                }
+                MC.execute(() -> JelloWebScreen.this.webManager.createNewTab(url, true));
+            }
+
+            @Override
+            public void onWindowCloseRequested() {
+                MC.execute(() -> {
+                    if (!JelloWebScreen.this.closingCleanly) {
+                        JelloWebScreen.this.minimizeToBackground();
+                    }
+                });
+            }
+
+            @Override
+            public void onLoadingChanged(boolean loading) {
+                MC.execute(() -> {
+                    com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebTab tab = JelloWebScreen.this.webManager.getActiveTab();
+                    if (tab != null) {
+                        tab.setLoading(loading);
+                    }
+                });
+            }
+        };
+    }
+
+    private void syncWebView2Overlay() {
+        if (this.closingCleanly) {
+            return;
+        }
+        try {
+            if (!com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.isSupported()) {
+                return;
+            }
+            long glfwHandle = MC.getMainWindow().getHandle();
+            long hwnd = org.lwjgl.glfw.GLFWNativeWin32.glfwGetWin32Window(glfwHandle);
+            if (hwnd == 0L) {
+                return;
+            }
+            com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host host =
+                    com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.getInstance();
+            if (!host.isStarted()) {
+                String userDataDir = new java.io.File(
+                        com.mentalfrostbyte.Client.getInstance().file, "jelloweb/webview2").getAbsolutePath();
+                host.start(hwnd, 0, 0, 64, 64, userDataDir, createWebView2Listener());
+            }
+            int[] client = com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.clientSize(hwnd);
+            float guiW = Math.max(1.0F, (float) this.widthA);
+            float guiH = Math.max(1.0F, (float) this.heightA);
+            float sx = client[0] > 0 ? client[0] / guiW : 1.0F;
+            float sy = client[1] > 0 ? client[1] / guiH : 1.0F;
+            int x = Math.round(this.vpX * sx);
+            int y = Math.round(this.vpY * sy);
+            int w = Math.max(64, Math.round(this.vpW * sx));
+            int h = Math.max(64, Math.round(this.vpH * sy));
+
+            com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebTab tab = this.webManager.getActiveTab();
+            boolean chromeModalOpen = this.bookmarkModalOpen || this.cookieModalOpen || this.webContextMenuOpen;
+            String url = tab != null && !tab.isHomeView() && !chromeModalOpen ? tab.getEffectiveUrl() : "";
+            host.setBounds(x, y, w, h);
+            double zoom = Math.pow(1.2, tab != null ? tab.getZoomLevel() : 0.0);
+            if (!url.equals(this.webView2ShownUrl) || Math.abs(zoom - this.webView2ShownZoom) > 0.0001) {
+                this.webView2ShownUrl = url;
+                this.webView2ShownZoom = zoom;
+                host.showTab(url, zoom);
+            }
+            if (!url.isEmpty() && !url.equals(this.webView2FocusedUrl)) {
+                this.webView2FocusedUrl = url;
+                host.focus();
+            } else if (url.isEmpty()) {
+                this.webView2FocusedUrl = "";
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void minimizeToBackground() {
         if (this.closingCleanly) {
             return;
         }
         this.closingCleanly = true;
         resetCursorToArrow();
+        com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.getInstance().setVisible(false);
         this.webManager.onScreenMinimizedKeepAlive();
         RenderUtil2.resetShaders();
         MC.displayGuiScreen(null);
@@ -3286,6 +3408,7 @@ public class JelloWebScreen extends Screen {
         }
         this.closingCleanly = true;
         resetCursorToArrow();
+        com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.getInstance().setVisible(false);
         this.webManager.onScreenClosedThrottle();
         RenderUtil2.resetShaders();
         MC.displayGuiScreen(null);

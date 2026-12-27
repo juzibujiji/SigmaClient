@@ -407,6 +407,11 @@ public class Shaders
     public static int configTexMagFilN = 0;
     public static int configTexMagFilS = 0;
     public static boolean configShadowClipFrustrum = true;
+    public static boolean configDynamicResolution = false;
+    private static float dynamicRenderRes = 1.0F;
+    private static boolean needResizeDynamic = false;
+    private static float smoothedFrameTime = 0.016666668F;
+    private static long lastDynamicResUpdateNanos = 0L;
     public static boolean configNormalMap = true;
     public static boolean configSpecularMap = true;
     public static PropertyDefaultTrueFalse configOldLighting = new PropertyDefaultTrueFalse("oldLighting", "Classic Lighting", 0);
@@ -1154,6 +1159,10 @@ public class Shaders
                 configShadowClipFrustrum = Config.parseBoolean(str, true);
                 break;
 
+            case DYNAMIC_RESOLUTION:
+                configDynamicResolution = Config.parseBoolean(str, false);
+                break;
+
             case TEX_MIN_FIL_B:
                 configTexMinFilB = Config.parseInt(str, 0);
                 break;
@@ -1253,6 +1262,9 @@ public class Shaders
 
             case SHADOW_CLIP_FRUSTRUM:
                 return Boolean.toString(configShadowClipFrustrum);
+
+            case DYNAMIC_RESOLUTION:
+                return Boolean.toString(configDynamicResolution);
 
             case TEX_MIN_FIL_B:
                 return Integer.toString(configTexMinFilB);
@@ -2645,8 +2657,25 @@ public class Shaders
         return arraylist;
     }
 
+    private static long lastGlErrorCheckNanos = 0L;
+    private static long lastFramebufferCheckNanos = 0L;
+    private static final long GL_ERROR_CHECK_INTERVAL_NANOS = 50000000L;
+    private static final long FRAMEBUFFER_CHECK_INTERVAL_NANOS = 500000000L;
+
     public static int checkFramebufferStatus(String location)
     {
+        if (isRenderingWorld)
+        {
+            long now = System.nanoTime();
+
+            if (now - lastFramebufferCheckNanos < FRAMEBUFFER_CHECK_INTERVAL_NANOS)
+            {
+                return 36053;
+            }
+
+            lastFramebufferCheckNanos = now;
+        }
+
         int i = EXTFramebufferObject.glCheckFramebufferStatusEXT(36160);
 
         if (i != 36053)
@@ -2659,6 +2688,18 @@ public class Shaders
 
     public static int checkGLError(String location)
     {
+        if (isRenderingWorld)
+        {
+            long now = System.nanoTime();
+
+            if (now - lastGlErrorCheckNanos < GL_ERROR_CHECK_INTERVAL_NANOS)
+            {
+                return 0;
+            }
+
+            lastGlErrorCheckNanos = now;
+        }
+
         int i = GlStateManager.getError();
 
         if (i != 0 && GlErrors.isEnabled(i))
@@ -5045,7 +5086,100 @@ public class Shaders
             shadowPassInterval = 0;
             shouldSkipDefaultShadow = false;
             isShaderPackInitialized = false;
+            dynamicRenderRes = 1.0F;
+            needResizeDynamic = false;
+            smoothedFrameTime = 0.016666668F;
+            lastDynamicResUpdateNanos = 0L;
             checkGLError("Shaders.uninit");
+        }
+    }
+
+    public static void setDynamicResolution(boolean enabled)
+    {
+        configDynamicResolution = enabled;
+        dynamicRenderRes = 1.0F;
+        smoothedFrameTime = 0.016666668F;
+        lastDynamicResUpdateNanos = 0L;
+
+        if (isShaderPackInitialized)
+        {
+            needResizeDynamic = true;
+        }
+    }
+
+    public static float getDynamicRenderRes()
+    {
+        return dynamicRenderRes;
+    }
+
+    public static boolean isAdvancedShadowCullingEnabled()
+    {
+        if (!configShadowClipFrustrum || hasGeometryShaders)
+        {
+            return false;
+        }
+
+        String name = currentShaderName;
+
+        if (name == null)
+        {
+            return false;
+        }
+
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        return !lower.contains("seus");
+    }
+
+    private static void updateDynamicResolution()
+    {
+        if (!configDynamicResolution || mc == null || mc.world == null || mc.currentScreen != null || mc.gameSettings.vsync)
+        {
+            return;
+        }
+
+        if (frameTime > 0.0F && frameTime < 0.5F)
+        {
+            smoothedFrameTime += (frameTime - smoothedFrameTime) * 0.05F;
+        }
+
+        long now = System.nanoTime();
+
+        if (lastDynamicResUpdateNanos == 0L)
+        {
+            lastDynamicResUpdateNanos = now;
+            return;
+        }
+
+        if (now - lastDynamicResUpdateNanos < 2000000000L)
+        {
+            return;
+        }
+
+        lastDynamicResUpdateNanos = now;
+
+        if (usedColorBuffers <= 0 || renderDisplayWidth <= 0 || renderDisplayHeight <= 0)
+        {
+            return;
+        }
+
+        float fps = 1.0F / Math.max(smoothedFrameTime, 0.0001F);
+        int limit = mc.gameSettings.framerateLimit;
+        float target = limit <= 0 ? 240.0F : Config.limit((float)limit, 120.0F, 240.0F);
+        float newScale = dynamicRenderRes;
+
+        if (fps < target * 0.9F && dynamicRenderRes > 0.55F)
+        {
+            newScale = Math.max(0.55F, dynamicRenderRes - 0.05F);
+        }
+        else if (fps > target * 1.15F && dynamicRenderRes < 1.0F)
+        {
+            newScale = Math.min(1.0F, dynamicRenderRes + 0.05F);
+        }
+
+        if (newScale != dynamicRenderRes)
+        {
+            dynamicRenderRes = newScale;
+            needResizeDynamic = true;
         }
     }
 
@@ -5063,8 +5197,8 @@ public class Shaders
     {
         renderDisplayWidth = mc.getMainWindow().getFramebufferWidth();
         renderDisplayHeight = mc.getMainWindow().getFramebufferHeight();
-        renderWidth = Math.round((float)renderDisplayWidth * configRenderResMul);
-        renderHeight = Math.round((float)renderDisplayHeight * configRenderResMul);
+        renderWidth = Math.round((float)renderDisplayWidth * configRenderResMul * dynamicRenderRes);
+        renderHeight = Math.round((float)renderDisplayHeight * configRenderResMul * dynamicRenderRes);
         setupFrameBuffer();
     }
 
@@ -5446,8 +5580,9 @@ public class Shaders
             }
         }
 
-        if (mc.getMainWindow().getFramebufferWidth() != renderDisplayWidth || mc.getMainWindow().getFramebufferHeight() != renderDisplayHeight)
+        if (needResizeDynamic || mc.getMainWindow().getFramebufferWidth() != renderDisplayWidth || mc.getMainWindow().getFramebufferHeight() != renderDisplayHeight)
         {
+            needResizeDynamic = false;
             resize();
         }
 
@@ -5475,6 +5610,7 @@ public class Shaders
         frameTime = (float)diffSystemTime / 1000.0F;
         frameTimeCounter += frameTime;
         frameTimeCounter %= 3600.0F;
+        updateDynamicResolution();
         GlStateManager.pushMatrix();
         ShadersRender.updateActiveRenderInfo(activeRenderInfo, minecraft, partialTicks);
         GlStateManager.popMatrix();

@@ -1034,7 +1034,8 @@ public class WorldRenderer implements IResourceManagerReloadListener, AutoClosea
                     ChunkRenderDispatcher.ChunkRender chunkrenderdispatcher$chunkrender2 = iterator.next();
 
                     if (chunkrenderdispatcher$chunkrender2 != null
-                            && chunkrenderdispatcher$chunkrender2.getPosition().getY() <= k) {
+                            && chunkrenderdispatcher$chunkrender2.getPosition().getY() <= k
+                            && camera.isBoundingBoxInFrustum(chunkrenderdispatcher$chunkrender2.boundingBox)) {
                         WorldRenderer.LocalRenderInformationContainer worldrenderer$localrenderinformationcontainer = chunkrenderdispatcher$chunkrender2
                                 .getRenderInfo();
 

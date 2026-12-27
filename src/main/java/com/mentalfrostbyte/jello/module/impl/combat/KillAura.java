@@ -16,6 +16,7 @@ import com.mentalfrostbyte.jello.managers.util.notifs.Notification;
 import com.mentalfrostbyte.jello.module.Module;
 import com.mentalfrostbyte.jello.module.data.ModuleCategory;
 import com.mentalfrostbyte.jello.module.impl.combat.killaura.*;
+import com.mentalfrostbyte.jello.module.impl.combat.criticals.LegitCriticals;
 import com.mentalfrostbyte.jello.module.impl.movement.BlockFly;
 import com.mentalfrostbyte.jello.module.impl.player.Blink;
 import com.mentalfrostbyte.jello.module.settings.impl.BooleanSetting;
@@ -1082,6 +1083,16 @@ public class KillAura extends Module {
                     if(this.getBooleanValueFromSettingName("Perfect Hit")) {
                         if (canAttack) {
                             canAttack = (entity.hurtTime <= 2 || perfectHitTimer.hasTimeElapsed(900));
+                        }
+                    }
+
+                    if (canAttack) {
+                        Criticals criticals = (Criticals) Client.getInstance().moduleManager
+                                .getModuleByClass(Criticals.class);
+                        if (criticals != null && criticals.isEnabled()
+                                && criticals.getModWithTypeSetToName() instanceof LegitCriticals legitCriticals
+                                && legitCriticals.isEnabled() && legitCriticals.shouldDelayAttack(entity)) {
+                            canAttack = false;
                         }
                     }
 
