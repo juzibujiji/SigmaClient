@@ -1,5 +1,6 @@
 package com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb;
 
+import com.mentalfrostbyte.jello.managers.GuiManager;
 import com.mentalfrostbyte.jello.util.client.render.SkijaFontRenderer;
 import com.mentalfrostbyte.jello.util.game.render.RenderUtil;
 import com.mentalfrostbyte.jello.util.game.render.RenderUtil2;
@@ -18,6 +19,9 @@ public final class SimpleWebTextInput {
     private boolean focused = false;
     private boolean mouseSelecting = false;
     private float scrollOffsetX = 0.0F;
+    private float deviceScale = 1.0F;
+    private float measuredFontSize;
+    private float[] prefixPixels;
     private long focusTimestamp = System.currentTimeMillis();
     private long lastClickTimestamp = 0L;
 
@@ -30,18 +34,25 @@ public final class SimpleWebTextInput {
     }
 
     public void setText(String newText) {
-        String safe = newText != null ? newText : "";
-        this.text = safe;
-        this.caretIndex = Math.max(0, Math.min(this.caretIndex, safe.length()));
+        updateText(newText != null ? newText : "", this.caretIndex);
+    }
+
+    private void updateText(String value, int caret) {
+        this.text = value;
+        this.prefixPixels = null;
+        this.caretIndex = codePointBoundary(Math.min(caret, value.length()));
         this.selectionAnchor = this.caretIndex;
         this.mouseSelecting = false;
     }
 
+    private int codePointBoundary(int index) {
+        return index > 0 && index < this.text.length()
+                && Character.isSurrogatePair(this.text.charAt(index - 1), this.text.charAt(index)) ? index - 1 : index;
+    }
+
     public void setTextAndSelectAll(String newText) {
-        String safe = newText != null ? newText : "";
-        this.text = safe;
-        this.selectionAnchor = 0;
-        this.caretIndex = safe.length();
+        setText(newText);
+        selectAll();
     }
 
     public boolean hasSelection() {
@@ -64,6 +75,8 @@ public final class SimpleWebTextInput {
     }
 
     public void selectAll() {
+        this.mouseSelecting = false;
+        this.lastClickTimestamp = 0L;
         this.selectionAnchor = 0;
         this.caretIndex = this.text.length();
     }
@@ -81,11 +94,10 @@ public final class SimpleWebTextInput {
     }
 
     public void setFocused(boolean focused, boolean selectAllOnFocus) {
-        if (focused && !this.focused) {
+        if (focused && (!this.focused || selectAllOnFocus)) {
             this.focusTimestamp = System.currentTimeMillis();
-            if (selectAllOnFocus && !this.text.isEmpty()) {
-                this.selectionAnchor = 0;
-                this.caretIndex = this.text.length();
+            if (selectAllOnFocus) {
+                selectAll();
             } else {
                 this.selectionAnchor = this.caretIndex;
             }
@@ -98,25 +110,50 @@ public final class SimpleWebTextInput {
         }
     }
 
+    private float snap(float value) {
+        return Math.round(value * this.deviceScale) / this.deviceScale;
+    }
+
+    private float textOriginX(float innerX) {
+        // Skija 先对齐纹理左边界，再留出两个物理像素的内边距。
+        return snap(innerX - this.scrollOffsetX) + 2.0F / this.deviceScale;
+    }
+
+    private float prefixWidth(int index, float fontSize) {
+        if (index == 0) {
+            return 0.0F;
+        }
+        // 只测量二分查找和绘制用到的前缀，拖选时复用相同字号下的结果。
+        float pixelSize = fontSize * this.deviceScale;
+        if (this.prefixPixels == null || this.measuredFontSize != pixelSize) {
+            this.prefixPixels = new float[this.text.length() + 1];
+            this.measuredFontSize = pixelSize;
+        }
+        if (this.prefixPixels[index] == 0.0F) {
+            this.prefixPixels[index] = SkijaFontRenderer.getHarmonyTextWidth(
+                    this.text.substring(0, index), pixelSize, SkijaFontRenderer.FontWeight.REGULAR);
+        }
+        return this.prefixPixels[index] / this.deviceScale;
+    }
+
     private int hitTestCharIndex(float boxX, float padLeft, float fontSize, int mouseX) {
-        if (this.text.isEmpty()) {
+        float relX = mouseX - textOriginX(boxX + padLeft);
+        if (relX <= 0.0F || this.text.isEmpty()) {
             return 0;
         }
-        float relX = (float) mouseX - (boxX + padLeft) + this.scrollOffsetX;
-        if (relX <= 0.0F) {
-            return 0;
-        }
-        int bestIdx = this.text.length();
-        float bestDist = Float.MAX_VALUE;
-        for (int i = 0; i <= this.text.length(); i++) {
-            float w = SkijaFontRenderer.getHarmonyTextWidth(this.text.substring(0, i), fontSize, SkijaFontRenderer.FontWeight.REGULAR);
-            float dist = Math.abs(w - relX);
-            if (dist < bestDist) {
-                bestDist = dist;
-                bestIdx = i;
+        int low = 0;
+        int high = this.text.length();
+        // 找到鼠标右侧的第一个码点边界，再与左侧边界比较距离。
+        while (low < high) {
+            int mid = codePointBoundary((low + high) >>> 1);
+            if (prefixWidth(mid, fontSize) < relX) {
+                low = this.text.offsetByCodePoints(mid, 1);
+            } else {
+                high = mid;
             }
         }
-        return bestIdx;
+        int prev = this.text.offsetByCodePoints(low, -1);
+        return relX - prefixWidth(prev, fontSize) <= prefixWidth(low, fontSize) - relX ? prev : low;
     }
 
     public void handleMouseClick(float boxX, float boxY, float boxW, float boxH,
@@ -130,8 +167,6 @@ public final class SimpleWebTextInput {
         this.focusTimestamp = now;
         if (now - this.lastClickTimestamp <= 330L && !this.text.isEmpty()) {
             selectAll();
-            this.mouseSelecting = false;
-            this.lastClickTimestamp = 0L;
             return;
         }
         this.lastClickTimestamp = now;
@@ -193,9 +228,7 @@ public final class SimpleWebTextInput {
                         deleteSelection();
                     } else {
                         GLFW.glfwSetClipboardString(windowHandle, this.text);
-                        this.text = "";
-                        this.caretIndex = 0;
-                        this.selectionAnchor = 0;
+                        setText("");
                     }
                 }
                 return false;
@@ -214,23 +247,16 @@ public final class SimpleWebTextInput {
 
         switch (glfwKey) {
             case GLFW.GLFW_KEY_BACKSPACE -> {
-                if (hasSelection()) {
-                    deleteSelection();
-                } else if (this.caretIndex > 0 && !this.text.isEmpty()) {
-                    int prevIdx = Character.offsetByCodePoints(this.text, this.caretIndex, -1);
-                    this.text = this.text.substring(0, prevIdx) + this.text.substring(this.caretIndex);
-                    this.caretIndex = prevIdx;
-                    this.selectionAnchor = prevIdx;
+                if (!hasSelection() && this.caretIndex > 0) {
+                    this.selectionAnchor = this.text.offsetByCodePoints(this.caretIndex, -1);
                 }
+                deleteSelection();
             }
             case GLFW.GLFW_KEY_DELETE -> {
-                if (hasSelection()) {
-                    deleteSelection();
-                } else if (this.caretIndex < this.text.length()) {
-                    int nextIdx = Character.offsetByCodePoints(this.text, this.caretIndex, 1);
-                    this.text = this.text.substring(0, this.caretIndex) + this.text.substring(nextIdx);
-                    this.selectionAnchor = this.caretIndex;
+                if (!hasSelection() && this.caretIndex < this.text.length()) {
+                    this.selectionAnchor = this.text.offsetByCodePoints(this.caretIndex, 1);
                 }
+                deleteSelection();
             }
             case GLFW.GLFW_KEY_LEFT -> {
                 if (!shift && hasSelection()) {
@@ -290,33 +316,26 @@ public final class SimpleWebTextInput {
     }
 
     public void deleteSelection() {
-        if (!hasSelection()) {
-            return;
+        if (hasSelection()) {
+            replaceSelection("");
         }
-        int s = selStart();
-        int e = selEnd();
-        this.text = this.text.substring(0, s) + this.text.substring(e);
-        this.caretIndex = s;
-        this.selectionAnchor = s;
     }
 
     public void insertText(String str) {
-        if (str == null || str.isEmpty()) {
-            return;
+        if (str != null && !str.isEmpty()) {
+            replaceSelection(str);
+            this.focusTimestamp = System.currentTimeMillis();
         }
-        if (hasSelection()) {
-            int s = selStart();
-            int e = selEnd();
-            this.text = this.text.substring(0, s) + str + this.text.substring(e);
-            this.caretIndex = s + str.length();
-            this.selectionAnchor = this.caretIndex;
-        } else {
-            int idx = Math.max(0, Math.min(this.caretIndex, this.text.length()));
-            this.text = this.text.substring(0, idx) + str + this.text.substring(idx);
-            this.caretIndex = idx + str.length();
-            this.selectionAnchor = this.caretIndex;
-        }
-        this.focusTimestamp = System.currentTimeMillis();
+    }
+
+    private void replaceSelection(String value) {
+        int start = selStart();
+        updateText(this.text.substring(0, start) + value + this.text.substring(selEnd()), start + value.length());
+    }
+
+    private void drawTextRect(float x1, float x2, float top, float bottom, int color) {
+        // 右下角在前，避免 RenderUtil 交换坐标时截断高分屏上的小数部分。
+        RenderUtil.drawRect(snap(Math.max(x1, x2)), snap(bottom), snap(Math.min(x1, x2)), snap(top), color);
     }
 
     public void drawContent(float boxX, float boxY, float boxW, float boxH,
@@ -326,9 +345,9 @@ public final class SimpleWebTextInput {
         float innerW = Math.max(10.0F, boxW - padLeft - padRight);
         float textY = boxY + (boxH - fontSize) * 0.5F - 0.5F;
 
-        int safeCaret = Math.max(0, Math.min(this.caretIndex, this.text.length()));
-        float caretPixelX = this.text.isEmpty() ? 0.0F
-                : SkijaFontRenderer.getHarmonyTextWidth(this.text.substring(0, safeCaret), fontSize, SkijaFontRenderer.FontWeight.REGULAR);
+        // 与 drawHarmonyText 的实际栅格字号和像素网格保持一致。
+        this.deviceScale = Math.max(1.0F, Math.round(GuiManager.scaleFactor * Math.max(0.5F, screenScale) * 20.0F) / 20.0F);
+        float caretPixelX = this.focused ? prefixWidth(this.caretIndex, fontSize) : 0.0F;
 
         if (this.focused) {
             if (caretPixelX - this.scrollOffsetX > innerW - 6.0F) {
@@ -342,60 +361,25 @@ public final class SimpleWebTextInput {
 
         RenderUtil.startScissor(innerX - 1.0F, boxY + 2.0F, innerW + 2.0F, boxH - 4.0F);
         try {
-            if (this.text.isEmpty() && !this.focused) {
-                SkijaFontRenderer.drawHarmonyText(
-                        this.placeholder,
-                        innerX,
-                        textY,
-                        fontSize,
-                        placeholderColor,
-                        SkijaFontRenderer.FontWeight.REGULAR,
-                        screenScale
-                );
-            } else if (this.text.isEmpty()) {
-                SkijaFontRenderer.drawHarmonyText(
-                        this.placeholder,
-                        innerX,
-                        textY,
-                        fontSize,
-                        RenderUtil2.applyAlpha(placeholderColor, 0.55F),
-                        SkijaFontRenderer.FontWeight.REGULAR,
-                        screenScale
-                );
-            } else {
-                float drawX = innerX - this.scrollOffsetX;
-                if (this.focused && hasSelection()) {
-                    int s = selStart();
-                    int e = selEnd();
-                    float startW = SkijaFontRenderer.getHarmonyTextWidth(this.text.substring(0, s), fontSize, SkijaFontRenderer.FontWeight.REGULAR);
-                    float endW = SkijaFontRenderer.getHarmonyTextWidth(this.text.substring(0, e), fontSize, SkijaFontRenderer.FontWeight.REGULAR);
-                    WebTextureShader.drawRoundedRect(
-                            drawX + startW - 1.0F,
-                            boxY + 5.0F,
-                            Math.max(2.0F, endW - startW + 2.0F),
-                            boxH - 10.0F,
-                            3.5F,
-                            0x423B82F6
-                    );
-                }
-                SkijaFontRenderer.drawHarmonyText(
-                        this.text,
-                        drawX,
-                        textY,
-                        fontSize,
-                        textColor,
-                        SkijaFontRenderer.FontWeight.REGULAR,
-                        screenScale
-                );
+            float originX = textOriginX(innerX);
+            float caretX = snap(originX + caretPixelX);
+            if (this.focused && hasSelection()) {
+                float anchorX = originX + prefixWidth(this.selectionAnchor, fontSize);
+                // 深色主题使用浅色文字，降低选区不透明度以保持对比度。
+                int brightness = (textColor >> 16 & 255) + (textColor >> 8 & 255) + (textColor & 255);
+                int selectionColor = brightness > 3 * 128 ? 0x60ABD2FE : 0xFFABD2FE;
+                drawTextRect(anchorX, caretX, boxY + 5.0F, boxY + boxH - 5.0F, selectionColor);
+            } else if (this.focused && ((System.currentTimeMillis() - this.focusTimestamp) / 530L) % 2L == 0L) {
+                drawTextRect(caretX, caretX + 1.0F / this.deviceScale, boxY + 6.0F, boxY + boxH - 6.0F, textColor);
             }
 
-            if (this.focused && !hasSelection()) {
-                boolean blinkOn = ((System.currentTimeMillis() - this.focusTimestamp) / 530L) % 2L == 0L;
-                if (blinkOn) {
-                    float cx = innerX + caretPixelX - this.scrollOffsetX;
-                    WebTextureShader.drawRoundedRect(cx, boxY + 6.0F, 1.4F, boxH - 12.0F, 0.7F, 0xFF3B82F6);
-                }
+            boolean empty = this.text.isEmpty();
+            int color = empty ? placeholderColor : textColor;
+            if (empty && this.focused) {
+                color = RenderUtil2.applyAlpha(placeholderColor, 0.55F);
             }
+            SkijaFontRenderer.drawHarmonyText(empty ? this.placeholder : this.text, innerX - this.scrollOffsetX,
+                    textY, fontSize, color, SkijaFontRenderer.FontWeight.REGULAR, screenScale);
         } finally {
             RenderUtil.restoreScissor();
         }

@@ -108,7 +108,7 @@ public class Dropdown extends Element {
     }
 
     private int method13647() {
-        int var3 = this.method13648();
+        int var3 = this.getPopupHeight();
 
         for (Entry var5 : this.field21331.entrySet()) {
             if (((Sub) var5.getValue()).isSelfVisible()) {
@@ -122,7 +122,7 @@ public class Dropdown extends Element {
         return var3;
     }
 
-    private int method13648() {
+    public int getPopupHeight() {
         float var3 = MathHelper.calculateTransition(this.animation.calcPercent(), 0.0F, 1.0F, 1.0F);
         if (this.animation.getDirection() != Animation.Direction.FORWARDS) {
             var3 = QuadraticEasing.easeInQuad(this.animation.calcPercent(), 0.0F, 1.0F, 1.0F);
@@ -171,7 +171,7 @@ public class Dropdown extends Element {
                 (float) this.getXA(),
                 (float) this.getYA(),
                 (float) this.getWidthA(),
-                (float) (this.getHeightA() + this.method13648() - 1),
+                (float) (this.getHeightA() + this.getPopupHeight() - 1),
                 6.0F,
                 partialTicks * 0.1F * this.animation.calcPercent()
         );
@@ -179,7 +179,7 @@ public class Dropdown extends Element {
                 (float) this.getXA(),
                 (float) this.getYA(),
                 (float) this.getWidthA(),
-                (float) (this.getHeightA() + this.method13648() - 1),
+                (float) (this.getHeightA() + this.getPopupHeight() - 1),
                 20.0F,
                 partialTicks * 0.2F * this.animation.calcPercent()
         );
@@ -302,6 +302,6 @@ public class Dropdown extends Element {
 
         var1 -= this.method13271();
         var2 -= this.method13272();
-        return var1 >= 0 && var1 <= this.getWidthA() && var2 >= 0 && var2 <= this.getHeightA() + this.method13648();
+        return var1 >= 0 && var1 <= this.getWidthA() && var2 >= 0 && var2 <= this.getHeightA() + this.getPopupHeight();
     }
 }

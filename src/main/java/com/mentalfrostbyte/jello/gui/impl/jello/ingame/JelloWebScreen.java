@@ -3,13 +3,9 @@ package com.mentalfrostbyte.jello.gui.impl.jello.ingame;
 import com.google.gson.JsonObject;
 import com.mentalfrostbyte.Client;
 import com.mentalfrostbyte.jello.gui.base.elements.impl.critical.Screen;
-import com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.BookmarkManager;
-import com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.GlfwToAwtKeyMapper;
-import com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.JelloWebIcons;
-import com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.JelloWebManager;
-import com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.SimpleWebTextInput;
-import com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebTab;
-import com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebTextureShader;
+import com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.*;
+import com.mentalfrostbyte.jello.util.client.render.ResourceRegistry;
+import com.mentalfrostbyte.jello.util.client.render.Resources;
 import com.mentalfrostbyte.jello.managers.GuiManager;
 import com.mentalfrostbyte.jello.util.client.render.SkijaFontRenderer;
 import com.mentalfrostbyte.jello.util.client.render.theme.ClientColors;
@@ -21,42 +17,23 @@ import org.cef.browser.CefFrame;
 import org.cef.browser.LwjglCefBrowserOsr;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL11;
-import org.newdawn.slick.opengl.Texture;
-
 import java.awt.Cursor;
 import java.awt.Rectangle;
 import java.awt.event.KeyEvent;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 
-/**
- * Jello Web — Standalone floating rounded Chromium 135 browser & cloud gaming screen.
- * <p>
- * Supports:
- * <ul>
- *   <li>1:1 physical-pixel-snapped Chromium OSR rendering with HiDPI {@code deviceScale} and zero odd-pixel matrix blur.</li>
- *   <li>Snappy live-resized maximize/restore without texture smearing, plus free dragging of the top bar to move and
- *       8-direction edge/corner dragging to resize with persisted custom window bounds.</li>
- *   <li>Full Light & Dark theme toggle by right-clicking the 8x-supersampled top-left Globe icon.</li>
- *   <li>Real website favicons (including pure-Java {@code .ico} & live DOM icon extraction), right-click bookmark editing
- *       modal, crisp hover delete badge, and tactile elevated {@code +} add-bookmark button.</li>
- *   <li>{@code Ctrl + Mouse Wheel} / {@code Ctrl + +/-/0} page zoom with Chrome-style zoom HUD pill, native-speed wheel
- *       scrolling, and reliable click/drag/video-popup handling.</li>
- * </ul>
- */
+import static com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebStyle.*;
+
 public class JelloWebScreen extends Screen {
     private static final Minecraft MC = Minecraft.getInstance();
 
-    private static final float WINDOW_RADIUS = 16.0F;
-    private static final int SIDEBAR_W = 56;
-    private static final int TOPBAR_H = 46;
-    private static final int ADD_CELL_H = 54;
-    private static final int BOOKMARK_ICON_SIZE = 36;
-    private static final int BOOKMARK_SLOT_PITCH = 46;
+    private static final float WINDOW_RADIUS = 14;
+    private static final int SIDEBAR_W = BookmarkRail.WIDTH;
+    private static final int TOPBAR_H = 54;
+    private static final float ADDRESS_FONT = 15;
+    private static final float ADDRESS_PAD = 8;
 
     private static final float MIN_WINDOW_W = 560.0F;
     private static final float MIN_WINDOW_H = 360.0F;
@@ -69,11 +46,21 @@ public class JelloWebScreen extends Screen {
     private static final int EDGE_TOP = 4;
     private static final int EDGE_BOTTOM = 8;
 
-    // Accent & danger colors shared across themes
-    private static final int COL_ACCENT_BLUE = 0xFF3B82F6;
-    private static final int COL_ACCENT_BLUE_DARK = 0xFF60A5FA;
-    private static final int COL_DANGER_RED = 0xFFE5484D;
-    private static final int COL_DANGER_RED_HOVER = 0xFFF2555A;
+    private static final int COL_DANGER_RED = 0xFFFF5555;
+    private WebStyle style = WebStyle.LIGHT;
+    private final BookmarkRail rail;
+    private final WebTabs tabs = new WebTabs();
+    private final BookmarkEditor editor;
+    private final CookiePanel cookies;
+    private final float[] hoverProgress = new float[10];
+    private float homeProgress;
+    private float addressFocus;
+    private float cookiesX, themeX;
+    private float addrBoxX, addrBoxY, addrBoxW;
+    private static final float ADDRESS_HEIGHT = 34;
+    private float navBackX, navFwdX, navReloadX, navIconsY;
+    private float newTabBtnX, newTabBtnY;
+    private final SimpleWebTextInput addressInput = new SimpleWebTextInput("Search or enter address");
 
     // Cached GLFW standard resize cursors (lazily created once, safe fallback on older drivers)
     private static boolean resizeCursorsInitialized = false;
@@ -85,22 +72,10 @@ public class JelloWebScreen extends Screen {
     private final long openTimestampMs;
     private final JelloWebManager webManager;
 
-    private final SimpleWebTextInput addressInput = new SimpleWebTextInput("Search Bing or enter URL (e.g. mc.kurogames.com/cloud)...");
     private String lastSyncedAddressUrl = null;
     private int lastSyncedTabId = -1;
-
-    // Inline Add / Edit Bookmark Modal state (editingBookmarkIndex == -1 means Add, >= 0 means Edit)
-    private boolean bookmarkModalOpen = false;
-    private int editingBookmarkIndex = -1;
-    private final SimpleWebTextInput modalTitleInput = new SimpleWebTextInput("Site name (e.g. 云·鸣潮)");
-    private final SimpleWebTextInput modalUrlInput = new SimpleWebTextInput("https://...");
-
-    // Smooth maximize animation & bookmark strip scrolling
     private float maximizeProgress;
     private long lastFrameTimeNs;
-    private float bookmarkScrollOffset = 0.0F;
-    private float bookmarkScrollTarget = 0.0F;
-
     // Window drag-move & 8-way edge/corner drag-resize state
     private boolean draggingWindowMove = false;
     private int activeResizeMask = EDGE_NONE;
@@ -112,7 +87,6 @@ public class JelloWebScreen extends Screen {
     private float dragStartCardH;
     private long lastLiveResizeNotifyMs = 0L;
 
-    // Temporary Chrome-style zoom indicator pill (1.3s fade)
     private long zoomHudTimestampMs = 0L;
     private int zoomHudPercent = 100;
 
@@ -142,25 +116,6 @@ public class JelloWebScreen extends Screen {
     private float vpW;
     private float vpH;
 
-    // Tab layout cache for hit testing
-    private float tabsStartX;
-    private float tabStepW;
-    private float tabDrawW;
-    private int tabSlantPx = 11;
-    private int visibleTabCount = 1;
-    private float newTabBtnX;
-    private float newTabBtnY;
-
-    // Navigation & address bar layout cache
-    private float navBackX;
-    private float navFwdX;
-    private float navReloadX;
-    private float navIconsY;
-    private float addrBoxX;
-    private float addrBoxY;
-    private float addrBoxW;
-    private float addrBoxH = 28.0F;
-
     // Window controls layout cache
     private float btnMinX;
     private float btnMaxX;
@@ -168,12 +123,6 @@ public class JelloWebScreen extends Screen {
     private float winBtnY;
     private final float winBtnW = 30.0F;
     private final float winBtnH = 28.0F;
-
-    // Modal layout cache
-    private float modalX;
-    private float modalY;
-    private final float modalW = 380.0F;
-    private final float modalH = 236.0F;
 
     // Edge-style custom webpage right-click context menu state
     private static final class ContextMenuItem {
@@ -203,17 +152,6 @@ public class JelloWebScreen extends Screen {
     private long globePressStartMs = 0L;
     private boolean globeLongPressTriggered = false;
 
-    private boolean cookieModalOpen = false;
-    private volatile boolean cookieScanLoading = false;
-    private volatile List<JelloWebManager.CookieSiteEntry> cookieSites = Collections.emptyList();
-    private final Set<String> selectedCookieDomains = new LinkedHashSet<>();
-    private final SimpleWebTextInput cookieSearchInput = new SimpleWebTextInput("Filter website domain (e.g. bilibili.com)...");
-    private float cookieScrollOffset = 0.0F;
-    private float cookieScrollTarget = 0.0F;
-    private float cookieModalX;
-    private float cookieModalY;
-    private final float cookieModalW = 468.0F;
-    private final float cookieModalH = 384.0F;
     private boolean currentKeyIsRepeat = false;
 
     private boolean closingCleanly = false;
@@ -227,6 +165,11 @@ public class JelloWebScreen extends Screen {
         this.maximizeProgress = this.webManager.isMaximized() ? 1.0F : 0.0F;
         ensureResizeCursorsCreated();
         this.webManager.onScreenOpened();
+        this.rail = new BookmarkRail(webManager.getBookmarkManager());
+        this.editor = new BookmarkEditor(webManager.getBookmarkManager(), rail);
+        this.cookies = new CookiePanel(webManager);
+        this.homeProgress = webManager.getActiveTab().isHomeView() ? 1 : 0;
+        if (WebView2Host.isSupported()) WebView2Host.getInstance().setListener(createWebView2Listener());
         recomputeGeometry();
         RenderUtil2.blur();
     }
@@ -280,8 +223,7 @@ public class JelloWebScreen extends Screen {
         WebTab active = this.webManager.getActiveTab();
         boolean activeWebPageFocused = this.browserViewportFocused && active != null && !active.isHomeView();
         return this.addressInput.isFocused()
-                || this.bookmarkModalOpen
-                || this.cookieModalOpen
+                || overlayOpen() || rail.pressed()
                 || activeWebPageFocused
                 || super.method13227();
     }
@@ -289,8 +231,13 @@ public class JelloWebScreen extends Screen {
     @Override
     public JsonObject toConfigWithExtra(JsonObject config) {
         setWebPointerLock(false);
+        rail.cancel();
+        if (cookies.isOpen()) cookies.close();
+        editor.close();
         resetCursorToArrow();
         if (!(MC.currentScreen instanceof com.mentalfrostbyte.jello.gui.impl.jello.ingame.holders.JelloWebHolder)) {
+            nativeOwner = null;
+            WebView2Host.getInstance().setVisible(false);
             RenderUtil2.resetShaders();
         }
         return super.toConfigWithExtra(config);
@@ -412,6 +359,14 @@ public class JelloWebScreen extends Screen {
         return new float[]{maxX, maxY, maxW, maxH};
     }
 
+    private boolean overlayOpen() {
+        return editor.isOpen() || cookies.isOpen() || webContextMenuOpen;
+    }
+
+    private int headerHeight() {
+        return TOPBAR_H + (webManager.getTabs().size() > 1 ? WebTabs.HEIGHT : 0);
+    }
+
     private void recomputeGeometry() {
         this.widthA = MC.getMainWindow().getWidth();
         this.heightA = MC.getMainWindow().getHeight();
@@ -435,11 +390,9 @@ public class JelloWebScreen extends Screen {
         this.cardH = Math.max(MIN_WINDOW_H, cardBottom - this.cardY);
 
         this.vpX = snapToPhysicalPixel(this.cardX + SIDEBAR_W, physScale);
-        this.vpY = snapToPhysicalPixel(this.cardY + TOPBAR_H, physScale);
+        this.vpY = snapToPhysicalPixel(this.cardY + headerHeight(), physScale);
         this.vpW = Math.max(64.0F, cardRight - this.vpX);
         this.vpH = Math.max(64.0F, cardBottom - this.vpY);
-
-        this.syncWebView2Overlay();
 
         // Right window controls: | — □ ×
         float rightCursor = this.cardX + this.cardW - 10.0F;
@@ -447,42 +400,23 @@ public class JelloWebScreen extends Screen {
         this.btnCloseX = rightCursor - this.winBtnW;
         this.btnMaxX = this.btnCloseX - 4.0F - this.winBtnW;
         this.btnMinX = this.btnMaxX - 4.0F - this.winBtnW;
-        float rightDividerX = this.btnMinX - 8.0F;
-
-        // Top bar split between slanted tabs on the left and nav+capsule address bar in the middle-right
-        float topContentLeft = this.cardX + SIDEBAR_W + 8.0F;
-        float totalTopAvail = Math.max(200.0F, rightDividerX - 10.0F - topContentLeft);
-
-        List<WebTab> tabs = this.webManager.getTabs();
-        this.visibleTabCount = Math.max(1, tabs.size());
-
-        // Leave a comfortable ~26px draggable titlebar grip gap between '+' new-tab and '<' back button when space allows
-        float dragGripGap = totalTopAvail > 480.0F ? 28.0F : 10.0F;
-        float maxTabZone = Math.max(120.0F, Math.min(totalTopAvail * 0.44F, totalTopAvail - 220.0F));
-        float newTabSpace = 28.0F;
-        float perTabIdeal = 140.0F;
-        float rawStep = Math.min(perTabIdeal, (maxTabZone - newTabSpace) / (float) this.visibleTabCount);
-        this.tabStepW = Math.max(56.0F, rawStep);
-        this.tabDrawW = this.tabStepW + 7.0F;
-        this.tabsStartX = topContentLeft;
-
-        this.newTabBtnX = this.tabsStartX + this.tabStepW * this.visibleTabCount + 8.0F;
-        this.newTabBtnY = this.cardY + (TOPBAR_H - 24.0F) * 0.5F;
-
-        float navZoneStart = this.newTabBtnX + 24.0F + dragGripGap;
-        this.navIconsY = this.cardY + (TOPBAR_H - 24.0F) * 0.5F;
-        this.navBackX = navZoneStart;
-        this.navFwdX = this.navBackX + 24.0F;
-        this.navReloadX = this.navFwdX + 24.0F;
-
-        this.addrBoxX = this.navReloadX + 28.0F;
-        this.addrBoxY = this.cardY + (TOPBAR_H - this.addrBoxH) * 0.5F;
-        this.addrBoxW = Math.max(84.0F, rightDividerX - 10.0F - this.addrBoxX);
-
-        this.modalX = snapToPhysicalPixel(this.cardX + (this.cardW - this.modalW) * 0.5F, physScale);
-        this.modalY = snapToPhysicalPixel(this.cardY + (this.cardH - this.modalH) * 0.5F, physScale);
-        this.cookieModalX = snapToPhysicalPixel(this.cardX + (this.cardW - this.cookieModalW) * 0.5F, physScale);
-        this.cookieModalY = snapToPhysicalPixel(this.cardY + (this.cardH - this.cookieModalH) * 0.5F, physScale);
+        navBackX = vpX + 10;
+        navFwdX = navBackX + 30;
+        navReloadX = navFwdX + 30;
+        navIconsY = cardY + 13;
+        themeX = btnMinX - 56;
+        cookiesX = themeX - 69;
+        newTabBtnX = cookiesX - 33;
+        newTabBtnY = navIconsY;
+        float left = navReloadX + 40;
+        float width = newTabBtnX - left - 16;
+        float homeWidth = Math.min(460, vpW - 80);
+        float home = homeProgress * homeProgress * (3 - 2 * homeProgress);
+        addrBoxX = snapToPhysicalPixel(left + (vpX + (vpW - homeWidth) / 2 - left) * home, physScale);
+        addrBoxY = snapToPhysicalPixel(cardY + 10 + (vpY + vpH * 0.48F - cardY - 10) * home, physScale);
+        addrBoxW = snapToPhysicalPixel(width + (homeWidth - width) * home, physScale);
+        tabs.layout(vpX + 6, cardY + TOPBAR_H, vpW - 12, webManager.getTabs().size(), webManager.getActiveTabIndex());
+        rail.layout(cardX, cardY + TOPBAR_H, cardY + cardH);
     }
 
     /**
@@ -497,7 +431,7 @@ public class JelloWebScreen extends Screen {
         float cRight = snapToPhysicalPixel(targetCard[0] + targetCard[2], physScale);
         float cBottom = snapToPhysicalPixel(targetCard[1] + targetCard[3], physScale);
         float vx = snapToPhysicalPixel(cx + SIDEBAR_W, physScale);
-        float vy = snapToPhysicalPixel(cy + TOPBAR_H, physScale);
+        float vy = snapToPhysicalPixel(cy + headerHeight(), physScale);
         int vw = Math.max(64, Math.round(cRight - vx));
         int vh = Math.max(64, Math.round(cBottom - vy));
         return new int[]{vw, vh, Math.round(vx), Math.round(vy)};
@@ -512,35 +446,35 @@ public class JelloWebScreen extends Screen {
         int mx = localMouse[0];
         int my = localMouse[1];
 
-        // Clear stuck mouse drag state immediately if Minecraft lost OS window focus (Alt+Tab / clicked another monitor)
-        if (!MC.isGameFocused() && (this.heldMouseButtonsMask != 0 || this.activeDragButton >= 0
-                || this.draggingWindowMove || this.activeResizeMask != EDGE_NONE || this.globePressActive)) {
-            this.heldMouseButtonsMask = 0;
-            this.activeDragButton = -1;
-            this.draggingWindowMove = false;
-            this.activeResizeMask = EDGE_NONE;
-            this.globePressActive = false;
-            this.addressInput.handleMouseRelease();
-            this.modalTitleInput.handleMouseRelease();
-            this.modalUrlInput.handleMouseRelease();
-            this.cookieSearchInput.handleMouseRelease();
+        if (!MC.isGameFocused()) {
+            heldMouseButtonsMask = 0;
+            activeDragButton = -1;
+            draggingWindowMove = false;
+            activeResizeMask = EDGE_NONE;
+            globePressActive = false;
+            rail.cancel();
+            addressInput.handleMouseRelease();
+            editor.release();
+            cookies.release();
+            return;
         }
-
-        // Update mouse drag selection inside active text inputs
-        if (this.cookieModalOpen) {
-            if (this.cookieSearchInput.isFocused()) {
-                this.cookieSearchInput.handleMouseDrag(this.cookieModalX + 20.0F, 10.0F, 12.0F, mx);
-            }
-        } else if (this.bookmarkModalOpen) {
-            float fieldX = this.modalX + 20.0F;
-            if (this.modalTitleInput.isFocused()) {
-                this.modalTitleInput.handleMouseDrag(fieldX, 10.0F, 12.5F, mx);
-            } else if (this.modalUrlInput.isFocused()) {
-                this.modalUrlInput.handleMouseDrag(fieldX, 10.0F, 12.5F, mx);
-            }
-        } else if (this.addressInput.isFocused()) {
-            this.addressInput.handleMouseDrag(this.addrBoxX, 13.0F, 12.5F, mx);
+        if (rail.pressed()) {
+            applyGlfwCursor(GuiManager.pointingHandCursor);
+            return;
         }
+        if (overlayOpen()) {
+            boolean input = false;
+            if (cookies.isOpen()) {
+                cookies.drag(mx);
+                input = cookies.overText(mx, my);
+            } else if (editor.isOpen()) {
+                editor.drag(mx);
+                input = editor.overText(mx, my);
+            }
+            applyGlfwCursor(input ? GuiManager.iBeamCursor : GuiManager.arrowCursor);
+            return;
+        }
+        if (addressInput.isFocused()) addressInput.handleMouseDrag(addrBoxX, addressInset(), ADDRESS_FONT, mx);
 
         // 1. Handle active window move drag
         if (this.draggingWindowMove) {
@@ -598,13 +532,8 @@ public class JelloWebScreen extends Screen {
             }
         }
 
-        int hoverResizeMask = (!this.bookmarkModalOpen && !this.cookieModalOpen && !this.webManager.isMaximized()) ? hitTestResizeEdges(mx, my) : EDGE_NONE;
-
-        boolean overViewport = !this.bookmarkModalOpen
-                && !this.cookieModalOpen
-                && hoverResizeMask == EDGE_NONE
-                && mx >= this.vpX && mx < this.vpX + this.vpW
-                && my >= this.vpY && my < this.vpY + this.vpH;
+        int hoverResizeMask = webManager.isMaximized() ? EDGE_NONE : hitTestResizeEdges(mx, my);
+        boolean overViewport = hoverResizeMask == EDGE_NONE && inside(mx, my, vpX, vpY, vpW, vpH);
 
         if (browser != null) {
             int bx = clampInt(Math.round(mx - this.vpX), 0, Math.max(1, Math.round(this.vpW) - 1));
@@ -693,74 +622,20 @@ public class JelloWebScreen extends Screen {
     private void updateCursorShape(int mx, int my, int hoverResizeMask, boolean overViewport, LwjglCefBrowserOsr browser) {
         long desired = GuiManager.arrowCursor;
 
-        if (this.bookmarkModalOpen) {
-            if (isInside(mx, my, this.modalX + 20.0F, this.modalY + 62.0F, this.modalW - 40.0F, 32.0F)
-                    || isInside(mx, my, this.modalX + 20.0F, this.modalY + 114.0F, this.modalW - 40.0F, 32.0F)) {
-                desired = GuiManager.iBeamCursor;
-            } else if (isOverModalButtonsOrPresets(mx, my)) {
-                desired = GuiManager.pointingHandCursor;
-            }
-        } else if (hoverResizeMask != EDGE_NONE) {
-            desired = cursorForResizeMask(hoverResizeMask);
-        } else if (isInside(mx, my, this.addrBoxX, this.addrBoxY, this.addrBoxW, this.addrBoxH)) {
-            desired = GuiManager.iBeamCursor;
-        } else if (overViewport && browser != null) {
-            int cefCursor = browser.getCursorType();
-            if (cefCursor == Cursor.HAND_CURSOR) {
-                desired = GuiManager.pointingHandCursor;
-            } else if (cefCursor == Cursor.TEXT_CURSOR) {
-                desired = GuiManager.iBeamCursor;
-            } else {
-                desired = GuiManager.arrowCursor;
-            }
-        } else if (isOverInteractiveChrome(mx, my)) {
-            desired = GuiManager.pointingHandCursor;
+        if (hoverResizeMask != EDGE_NONE) desired = cursorForResizeMask(hoverResizeMask);
+        else if (inside(mx, my, addrBoxX, addrBoxY, addrBoxW, ADDRESS_HEIGHT)) desired = GuiManager.iBeamCursor;
+        else if (isOverInteractiveChrome(mx, my) || homeHit(mx, my) >= 0) desired = GuiManager.pointingHandCursor;
+        else if (overViewport && browser != null) {
+            if (browser.getCursorType() == Cursor.HAND_CURSOR) desired = GuiManager.pointingHandCursor;
+            if (browser.getCursorType() == Cursor.TEXT_CURSOR) desired = GuiManager.iBeamCursor;
         }
-
         applyGlfwCursor(desired);
     }
 
-    private boolean isOverModalButtonsOrPresets(int mx, int my) {
-        float btnY = this.modalY + this.modalH - 46.0F;
-        if (isInside(mx, my, this.modalX + this.modalW - 186.0F, btnY, 76.0F, 30.0F)
-                || isInside(mx, my, this.modalX + this.modalW - 100.0F, btnY, 80.0F, 30.0F)) {
-            return true;
-        }
-        if (this.editingBookmarkIndex >= 0 && isInside(mx, my, this.modalX + 20.0F, btnY, 72.0F, 30.0F)) {
-            return true;
-        }
-        float chipX = this.modalX + 20.0F;
-        float chipY = this.modalY + 156.0F;
-        for (BookmarkManager.PresetSite preset : BookmarkManager.QUICK_PRESETS) {
-            float w = SkijaFontRenderer.getHarmonyTextWidth(preset.title, 11.5F, SkijaFontRenderer.FontWeight.REGULAR) + 16.0F;
-            if (chipX + w > this.modalX + this.modalW - 20.0F) {
-                break;
-            }
-            if (isInside(mx, my, chipX, chipY, w, 22.0F)) {
-                return true;
-            }
-            chipX += w + 6.0F;
-        }
-        return false;
-    }
-
     private boolean isOverInteractiveChrome(int mx, int my) {
-        if (isInside(mx, my, this.cardX, this.cardY, SIDEBAR_W, TOPBAR_H)) {
-            return true;
-        }
-        if (isInside(mx, my, this.cardX, this.cardY + this.cardH - ADD_CELL_H, SIDEBAR_W, ADD_CELL_H)) {
-            return true;
-        }
-        if (hitTestBookmarkIndex(mx, my) >= 0) {
-            return true;
-        }
-        if (hitTestTabIndex(mx, my) >= 0 || isInside(mx, my, this.newTabBtnX, this.newTabBtnY, 24.0F, 24.0F)) {
-            return true;
-        }
-        if (isInside(mx, my, this.navBackX, this.navIconsY, 72.0F, 24.0F)) {
-            return true;
-        }
-        return isInside(mx, my, this.btnMinX, this.winBtnY, (this.btnCloseX + this.winBtnW) - this.btnMinX, this.winBtnH);
+        return inside(mx, my, cardX, cardY, SIDEBAR_W, TOPBAR_H) || rail.footer(mx, my) || rail.hit(mx, my) >= 0
+                || tabs.contains(mx, my) || inside(mx, my, navBackX, navIconsY, 88, 28)
+                || inside(mx, my, newTabBtnX, newTabBtnY, btnCloseX + winBtnW - newTabBtnX, 28);
     }
 
     private void applyGlfwCursor(long cursorHandle) {
@@ -806,30 +681,19 @@ public class JelloWebScreen extends Screen {
             }
         }
 
-        // Smooth bookmark & cookie list scroll interpolation
-        if (Math.abs(this.bookmarkScrollOffset - this.bookmarkScrollTarget) > 0.1F) {
-            float scrollLerp = 1.0F - (float) Math.pow(0.0002, dt);
-            this.bookmarkScrollOffset += (this.bookmarkScrollTarget - this.bookmarkScrollOffset) * scrollLerp;
-        } else {
-            this.bookmarkScrollOffset = this.bookmarkScrollTarget;
-        }
-        if (Math.abs(this.cookieScrollOffset - this.cookieScrollTarget) > 0.1F) {
-            float scrollLerp = 1.0F - (float) Math.pow(0.0002, dt);
-            this.cookieScrollOffset += (this.cookieScrollTarget - this.cookieScrollOffset) * scrollLerp;
-        } else {
-            this.cookieScrollOffset = this.cookieScrollTarget;
-        }
-
+        WebTab activeTab = webManager.getActiveTab();
+        homeProgress = Math.max(0, Math.min(1, homeProgress + (activeTab.isHomeView() ? dt : -dt) / 0.22F));
+        addressFocus = approach(addressFocus, addressInput.isFocused() ? 1 : 0, dt);
+        style = isDark() ? WebStyle.DARK : WebStyle.LIGHT;
         recomputeGeometry();
-
-        // Sync address bar text with active tab whenever not actively editing
-        WebTab activeTab = this.webManager.getActiveTab();
-        if (activeTab != null && !this.addressInput.isFocused()) {
+        editor.layout(vpX, cardY, cardY + cardH, dt);
+        cookies.layout(cardX, cardY, cardW, cardH, dt);
+        if (lastSyncedTabId != activeTab.id || !addressInput.isFocused()) {
             String effectiveUrl = activeTab.getEffectiveUrl();
-            if (activeTab.id != this.lastSyncedTabId || !effectiveUrl.equals(this.lastSyncedAddressUrl)) {
-                this.addressInput.setText(effectiveUrl);
-                this.lastSyncedTabId = activeTab.id;
-                this.lastSyncedAddressUrl = effectiveUrl;
+            if (lastSyncedTabId != activeTab.id || !effectiveUrl.equals(lastSyncedAddressUrl)) {
+                addressInput.setText(effectiveUrl);
+                lastSyncedTabId = activeTab.id;
+                lastSyncedAddressUrl = effectiveUrl;
             }
         }
 
@@ -860,17 +724,12 @@ public class JelloWebScreen extends Screen {
             );
         }
 
-        // 180ms easeOutBack opening animation -> snaps to EXACT 1.0F with ZERO CustomGuiScreen.method13224()
-        // integer-division half-pixel drift or z=0 matrix collapse once settled!
-        long openMs = Math.max(0L, nowMs - this.openTimestampMs);
-        float openElapsed = Math.min(1.0F, (float) openMs / 180.0F);
-        float currentScale;
-        if (openElapsed >= 1.0F) {
-            currentScale = 1.0F;
-        } else {
-            float easedScale = EasingFunctions.easeOutBack(openElapsed, 0.0F, 1.0F, 1.0F);
-            currentScale = 0.84F + easedScale * 0.16F;
-        }
+        long openMs = Math.max(0L, nowMs - openTimestampMs);
+        float openElapsed = Math.min(1, openMs / 200F);
+        // 原生子窗口不受 GL 矩阵影响。恢复网页时保持两层坐标一致。
+        float currentScale = openElapsed >= 1 || !activeTab.isHomeView() ? 1 :
+                0.8F + EasingFunctions.easeOutBack(openElapsed, 0, 1, 1) * 0.2F;
+        syncWebView2Overlay();
         this.method13279(currentScale, currentScale);
 
         float backdropAlpha = 0.25F * openElapsed;
@@ -911,28 +770,18 @@ public class JelloWebScreen extends Screen {
                 }
             }
 
-            JelloWebManager.WebContextMenuRequest pendingCtx = this.webManager.pollContextMenuRequest();
-            if (pendingCtx != null && !this.bookmarkModalOpen && !this.cookieModalOpen && !this.webPointerLocked) {
-                openWebContextMenu(pendingCtx);
-            }
-
-            Boolean pendingPtrLock = this.webManager.pollPointerLockRequest();
-            if (pendingPtrLock != null) {
-                setWebPointerLock(pendingPtrLock);
-            }
-
-            drawWindowShell(openElapsed, currentScale, mx, my);
-
-            if (this.webContextMenuOpen && !this.bookmarkModalOpen && !this.cookieModalOpen) {
-                drawWebContextMenu(currentScale, mx, my);
-            }
-
-            if (this.bookmarkModalOpen) {
-                drawBookmarkModal(currentScale, mx, my);
-            }
-
-            if (this.cookieModalOpen) {
-                drawCookieCleanerModal(currentScale, mx, my);
+            JelloWebManager.WebContextMenuRequest pendingCtx = webManager.pollContextMenuRequest();
+            if (pendingCtx != null && !overlayOpen() && !webPointerLocked && !rail.pressed()) openWebContextMenu(pendingCtx);
+            Boolean lock = webManager.pollPointerLockRequest();
+            if (lock != null && (!lock || !overlayOpen() && !rail.pressed() && !addressInput.isFocused())) setWebPointerLock(lock);
+            boolean blocked = overlayOpen() || webPointerLocked;
+            drawWindowShell(openElapsed, currentScale, blocked ? -100000 : mx, blocked ? -100000 : my, dt);
+            if (webContextMenuOpen) drawWebContextMenu(currentScale, mx, my);
+            if (editor.isOpen() || cookies.isOpen()) {
+                WebTextureShader.drawRoundedRect(cardX, cardY, cardW, cardH, WINDOW_RADIUS,
+                        cookies.isOpen() ? 0x72010101 : 0x23010101);
+                if (editor.isOpen()) editor.draw(style, mx, my, currentScale);
+                else cookies.draw(style, mx, my, currentScale);
             }
         } finally {
             if (pushedScaleMatrix) {
@@ -943,496 +792,129 @@ public class JelloWebScreen extends Screen {
         super.draw(partialTicks);
     }
 
-    // =========================================================================
-    // Theme Palette Helpers (Light & Dark Mode)
-    // =========================================================================
+    private boolean isDark() { return webManager.isDarkMode(); }
 
-    private boolean isDark() {
-        return this.webManager.isDarkMode();
-    }
-
-    private int colWindowBg() {
-        return isDark() ? 0xFF16181F : 0xFFFAFBFD;
-    }
-
-    private int colChromeBg() {
-        return isDark() ? 0xFF1E212B : 0xFFF1F3F7;
-    }
-
-    private int colDivider() {
-        return isDark() ? 0xFF2D3242 : 0xFFE1E4EB;
-    }
-
-    private int colTabActive() {
-        return isDark() ? 0xFF16181F : 0xFFFFFFFF;
-    }
-
-    private int colTabInactive() {
-        return isDark() ? 0xFF262B38 : 0xFFE6E9F1;
-    }
-
-    private int colTabHover() {
-        return isDark() ? 0xFF2F3545 : 0xFFEDF0F6;
-    }
-
-    private int colTabBorderActive() {
-        return isDark() ? 0xFF363C4E : 0xFFD5DAE3;
-    }
-
-    private int colTabBorderInactive() {
-        return isDark() ? 0xAA2F3546 : 0xB0D5DAE3;
-    }
-
-    private int colInkPrimary() {
-        return isDark() ? 0xFFEEF1F7 : 0xFF252A34;
-    }
-
-    private int colInkSecondary() {
-        return isDark() ? 0xFFA2AAB9 : 0xFF646C7E;
-    }
-
-    private int colInkMuted() {
-        return isDark() ? 0xFF6C7487 : 0xFF98A0AF;
-    }
-
-    private int colInkDisabled() {
-        return isDark() ? 0xFF474E60 : 0xFFBDC3CF;
-    }
-
-    private int colHoverPill() {
-        return isDark() ? 0x26FFFFFF : 0x162C313C;
-    }
-
-    private int colAddressBg() {
-        return isDark() ? 0xFF13151C : 0xFFFFFFFF;
-    }
-
-    private int colAddressBorder(boolean focused) {
-        if (focused) {
-            return 0xFF58A6FF;
+    private void drawWindowShell(float elapsed, float scale, int mx, int my, float dt) {
+        RenderUtil.drawRoundedRect(cardX + 7, cardY + 7, cardW - 14, cardH - 14, 20, elapsed * 0.9F);
+        float opacity = Client.getInstance().guiManager.getGuiBlur() ? 0.88F : 0.95F;
+        WebTextureShader.drawRoundedRect(cardX, cardY, cardW, cardH, WINDOW_RADIUS,
+                RenderUtil2.applyAlpha(style.paper, isDark() ? 0.96F : opacity));
+        WebTextureShader.drawRoundedRect4(vpX, vpY, vpW, vpH, 0, 0, WINDOW_RADIUS, 0, style.paper);
+        drawMainViewport(scale, mx, my);
+        RenderUtil.drawRect2(vpX - 1, cardY, 1, cardH, style.line);
+        RenderUtil.drawRect2(vpX, vpY - 1, vpW, 1, style.line);
+        WebTab active = webManager.getActiveTab();
+        rail.draw(style, active.getEffectiveUrl(), mx, my, dt, scale);
+        tabs.draw(style, webManager, mx, my, dt, scale);
+        drawToolbar(active, mx, my, scale, dt);
+        if (active.isLoading() && !active.isHomeView()) {
+            float progress = Math.max(0.08F, Math.min(1, active.getLoadingProgress()));
+            RenderUtil.drawRect2(vpX, vpY - 2, vpW * progress, 2, WebStyle.SELECTED);
         }
-        return isDark() ? 0xFF32384A : 0xFFD8DCE6;
     }
 
-    private int colAccent() {
-        return isDark() ? COL_ACCENT_BLUE_DARK : COL_ACCENT_BLUE;
+    private int tool(int index, float x, float w, boolean enabled, int mx, int my, float dt) {
+        float p = approach(hoverProgress[index], enabled && inside(mx, my, x, navIconsY, w, 28) ? 1 : 0, dt);
+        hoverProgress[index] = p;
+        if (index == 9) {
+            if (p > 0.001F) WebTextureShader.drawRoundedRect(x, navIconsY, w, 28, 4, RenderUtil2.applyAlpha(COL_DANGER_RED, p));
+            if (p > 0.5F) return 0xFFFEFEFE;
+        } else style.hover(x, navIconsY, w, 28, p);
+        return enabled ? RenderUtil2.applyAlpha(style.ink, 0.65F + p * 0.35F) : style.line;
     }
 
-    // =========================================================================
-    // Rendering
-    // =========================================================================
-
-    private void drawWindowShell(float fadeAlpha, float renderScale, int mx, int my) {
-        // 1. Soft Jello 24px drop shadow around the floating rounded card
-        RenderUtil.drawRoundedRect(
-                this.cardX + 6.0F,
-                this.cardY + 6.0F,
-                this.cardW - 12.0F,
-                this.cardH - 12.0F,
-                24.0F,
-                fadeAlpha * (isDark() ? 0.92F : 0.85F)
-        );
-
-        // 2. Main 16px rounded window surface
-        WebTextureShader.drawRoundedRect4(
-                this.cardX, this.cardY, this.cardW, this.cardH,
-                WINDOW_RADIUS, WINDOW_RADIUS, WINDOW_RADIUS, WINDOW_RADIUS,
-                colWindowBg()
-        );
-
-        // 3. Left Sidebar with 16px top-left & bottom-left corners
-        WebTextureShader.drawRoundedRect4(
-                this.cardX, this.cardY, SIDEBAR_W, this.cardH,
-                WINDOW_RADIUS, 0.0F, 0.0F, WINDOW_RADIUS,
-                colChromeBg()
-        );
-
-        // 4. Top Bar with 16px top-right corner
-        WebTextureShader.drawRoundedRect4(
-                this.cardX + SIDEBAR_W, this.cardY, this.cardW - SIDEBAR_W, TOPBAR_H,
-                0.0F, WINDOW_RADIUS, 0.0F, 0.0F,
-                colChromeBg()
-        );
-
-        // 5. Crisp 1px structural dividers
-        int div = colDivider();
-        RenderUtil.drawRect2(this.cardX + SIDEBAR_W - 1.0F, this.cardY, 1.0F, this.cardH, div);
-        RenderUtil.drawRect2(this.cardX, this.cardY + TOPBAR_H - 1.0F, SIDEBAR_W, 1.0F, div);
-        RenderUtil.drawRect2(this.cardX + SIDEBAR_W, this.cardY + TOPBAR_H - 1.0F, this.cardW - SIDEBAR_W, 1.0F, div);
-        RenderUtil.drawRect2(this.cardX, this.cardY + this.cardH - ADD_CELL_H, SIDEBAR_W - 1.0F, 1.0F, div);
-
-        // Subtle outer border ring in Dark Mode so the floating window pops against dark Minecraft nights
-        if (isDark()) {
-            WebTextureShader.drawRoundedRect4(
-                    this.cardX, this.cardY, this.cardW, this.cardH,
-                    WINDOW_RADIUS, WINDOW_RADIUS, WINDOW_RADIUS, WINDOW_RADIUS,
-                    0x00000000, 0x553A4154, 1.0F
-            );
+    private void drawToolbar(WebTab tab, int mx, int my, float scale, float dt) {
+        float y = navIconsY;
+        boolean overHome = inside(mx, my, cardX, cardY, SIDEBAR_W, TOPBAR_H);
+        int globe = tool(0, cardX + 12, 34, true, mx, my, dt);
+        JelloWebIcons.drawGlobe(cardX + 17, y + 2, 24, tab.isHomeView() ? style.action : globe);
+        if (globePressActive) {
+            float pct = Math.min(1, (System.currentTimeMillis() - globePressStartMs) / (float) GLOBE_LONG_PRESS_MS);
+            RenderUtil.drawRect2(cardX + 13, y + 30, 32 * pct, 2, SELECTED);
         }
+        JelloWebIcons.drawBack(navBackX + 4, y + 4, 20, tool(1, navBackX, 28, tab.canGoBack(), mx, my, dt));
+        JelloWebIcons.drawForward(navFwdX + 4, y + 4, 20, tool(2, navFwdX, 28, tab.canGoForward(), mx, my, dt));
+        int reload = tool(3, navReloadX, 28, !tab.isHomeView(), mx, my, dt);
+        if (tab.isLoading() && !tab.isHomeView()) JelloWebIcons.drawStop(navReloadX + 4, y + 4, 20, reload);
+        else JelloWebIcons.drawReload(navReloadX + 4, y + 4, 20, reload);
+        JelloWebIcons.drawPlus(newTabBtnX + 3, y + 3, 22, tool(4, newTabBtnX, 28, true, mx, my, dt));
+        text("Cookies", cookiesX + 6, y + 7, 14, tool(5, cookiesX, 66, true, mx, my, dt), scale);
+        text(isDark() ? "Light" : "Dark", themeX + 7, y + 7, 14, tool(6, themeX, 48, true, mx, my, dt), scale);
+        RenderUtil.drawRect2(btnMinX - 5, y + 5, 1, 18, style.line);
+        JelloWebIcons.drawMinimize(btnMinX + 6, y + 5, 18, tool(7, btnMinX, winBtnW, true, mx, my, dt));
+        JelloWebIcons.drawMaximize(btnMaxX + 6, y + 5, 18, webManager.isMaximized(), tool(8, btnMaxX, winBtnW, true, mx, my, dt));
+        JelloWebIcons.drawWindowClose(btnCloseX + 6, y + 5, 18, tool(9, btnCloseX, winBtnW, true, mx, my, dt));
 
-        // 6. Draw sub-regions (viewport first, then sidebar & topbar overlays so tooltips render cleanly on top!)
-        drawMainViewport(renderScale, mx, my);
-        drawTopBar(renderScale, mx, my);
-        drawLeftSidebar(renderScale, mx, my);
-    }
-
-    private void drawLeftSidebar(float renderScale, int mx, int my) {
-        WebTab activeTab = this.webManager.getActiveTab();
-        boolean onHome = activeTab != null && activeTab.isHomeView();
-        boolean dark = isDark();
-
-        // ---- Top-Left Globe Cell (56×46px) — Click: Home | Right-click: Theme | Long-press (0.45s): Cookie Cleaner ----
-        boolean globeHover = !this.bookmarkModalOpen && !this.cookieModalOpen && isInside(mx, my, this.cardX + 4.0F, this.cardY + 4.0F, SIDEBAR_W - 8.0F, TOPBAR_H - 8.0F);
-        if (globeHover || onHome || this.globePressActive) {
-            int pillBg = onHome
-                    ? (globeHover ? 0x2E3B82F6 : 0x203B82F6)
-                    : colHoverPill();
-            WebTextureShader.drawRoundedRect(this.cardX + 10.0F, this.cardY + 5.5F, 36.0F, 35.0F, 9.5F, pillBg);
+        String hint = rail.hint();
+        if (overHome) hint = "Home";
+        if (rail.footer(mx, my) && !rail.pressed()) hint = rail.canUndo() ? "Restore bookmark" : "Add bookmark   Ctrl+D";
+        boolean zoom = !tab.isHomeView() && System.currentTimeMillis() - zoomHudTimestampMs < 1200;
+        if (zoom) hint = zoomHudPercent + "%";
+        boolean showHint = !hint.isEmpty() && (!addressInput.isFocused() || homeProgress == 1);
+        if (showHint) {
+            // WebView2 会盖住视口上的 GL 文字，提示只使用导航栏内的空位。
+            float start = navReloadX + 40;
+            text(fit(hint, 14, newTabBtnX - start - 16), start, y + 7, 14, style.secondary, scale);
         }
-        if (this.globePressActive && !this.globeLongPressTriggered) {
-            float holdPct = Math.max(0.05F, Math.min(1.0F, (float) (System.currentTimeMillis() - this.globePressStartMs) / (float) GLOBE_LONG_PRESS_MS));
-            WebTextureShader.drawRoundedRect(this.cardX + 11.0F, this.cardY + 37.5F, 34.0F * holdPct, 2.5F, 1.25F, colAccent());
-        }
-        int globeColor = (onHome || this.globePressActive) ? colAccent() : (globeHover ? colInkPrimary() : colInkSecondary());
-        JelloWebIcons.drawGlobe(this.cardX + (SIDEBAR_W - 22.0F) * 0.5F, this.cardY + (TOPBAR_H - 22.0F) * 0.5F, 22.0F, globeColor);
-
-        // ---- Bottom-Left Prominent Tactile '+' Add-Bookmark Button (36×36px inside 56×54px cell) ----
-        float addCellTop = this.cardY + this.cardH - ADD_CELL_H;
-        float plusBtnX = this.cardX + (SIDEBAR_W - BOOKMARK_ICON_SIZE) * 0.5F;
-        float plusBtnY = addCellTop + (ADD_CELL_H - BOOKMARK_ICON_SIZE) * 0.5F;
-        boolean plusHover = !this.bookmarkModalOpen && isInside(mx, my, plusBtnX - 2.0F, plusBtnY - 2.0F, BOOKMARK_ICON_SIZE + 4.0F, BOOKMARK_ICON_SIZE + 4.0F);
-
-        // Soft drop shadow + subtle 3D bottom rim so the '+' button clearly pops as a tactile elevated action key!
-        RenderUtil.drawRoundedRect(
-                plusBtnX + 2.0F,
-                plusBtnY + 3.5F,
-                BOOKMARK_ICON_SIZE - 4.0F,
-                BOOKMARK_ICON_SIZE - 4.0F,
-                10.0F,
-                plusHover ? 0.52F : 0.38F
-        );
-        int plusRimColor = dark
-                ? (plusHover ? 0xFF2563EB : 0xFF1A1E28)
-                : (plusHover ? 0xFF93C5FD : 0xFFC5CDDD);
-        WebTextureShader.drawRoundedRect(plusBtnX, plusBtnY + 1.5F, BOOKMARK_ICON_SIZE, BOOKMARK_ICON_SIZE, 10.0F, plusRimColor);
-
-        int plusSurface = dark
-                ? (plusHover ? 0xFF333C52 : 0xFF2A3042)
-                : (plusHover ? 0xFFF2F7FF : 0xFFFFFFFF);
-        int plusBorder = dark
-                ? (plusHover ? 0xFF60A5FA : 0xFF424B63)
-                : (plusHover ? 0xFF7EB3FF : 0xFFD0D7E5);
-        WebTextureShader.drawRoundedRectBorder(
-                plusBtnX, plusBtnY, BOOKMARK_ICON_SIZE, BOOKMARK_ICON_SIZE,
-                10.0F, plusSurface, plusBorder, plusHover ? 1.4F : 1.0F
-        );
-        int plusGlyphCol = dark
-                ? (plusHover ? 0xFF93C5FD : 0xFF60A5FA)
-                : (plusHover ? 0xFF2563EB : 0xFF3B82F6);
-        JelloWebIcons.drawPlus(plusBtnX + 9.0F, plusBtnY + 9.0F, 18.0F, plusGlyphCol);
-
-        // ---- Middle-to-Bottom Bookmark Strip (GROWS FROM BOTTOM TO TOP!) ----
-        float stripTop = this.cardY + TOPBAR_H + 1.0F;
-        float stripBottom = addCellTop - 1.0F;
-        float stripH = Math.max(10.0F, stripBottom - stripTop);
-
-        BookmarkManager bm = this.webManager.getBookmarkManager();
-        List<BookmarkManager.BookmarkEntry> entries = bm.getBookmarks();
-        int count = entries.size();
-
-        float totalContentH = count * BOOKMARK_SLOT_PITCH + 8.0F;
-        float maxScroll = Math.max(0.0F, totalContentH - stripH);
-        this.bookmarkScrollTarget = Math.max(0.0F, Math.min(this.bookmarkScrollTarget, maxScroll));
-        this.bookmarkScrollOffset = Math.max(0.0F, Math.min(this.bookmarkScrollOffset, maxScroll));
-
-        BookmarkManager.BookmarkEntry hoveredBookmark = null;
-        float hoveredBookmarkCenterY = 0.0F;
-
-        RenderUtil.startScissor(this.cardX, stripTop, SIDEBAR_W - 1.0F, stripH);
-        try {
-            float iconX = this.cardX + (SIDEBAR_W - BOOKMARK_ICON_SIZE) * 0.5F;
-            for (int i = 0; i < count; i++) {
-                BookmarkManager.BookmarkEntry entry = entries.get(i);
-                float iconY = stripBottom - 8.0F - BOOKMARK_ICON_SIZE - (i * BOOKMARK_SLOT_PITCH) + this.bookmarkScrollOffset;
-
-                if (iconY + BOOKMARK_ICON_SIZE < stripTop - 8.0F || iconY > stripBottom + 8.0F) {
-                    continue;
-                }
-
-                boolean slotHovered = !this.bookmarkModalOpen
-                        && my >= stripTop && my <= stripBottom
-                        && isInside(mx, my, iconX - 3.0F, iconY - 4.0F, BOOKMARK_ICON_SIZE + 8.0F, BOOKMARK_ICON_SIZE + 8.0F);
-
-                // Base rounded 36×36px icon (radius 9.5px): real website favicon texture when available!
-                Texture favTex = bm.pollFaviconTextureOnRenderThread(entry.url);
-                if (favTex != null) {
-                    int cardTileBg = dark ? 0xFF272C3A : 0xFFFFFFFF;
-                    int cardTileBorder = dark ? 0xFF383F52 : 0xFFE1E5EE;
-                    WebTextureShader.drawRoundedRectBorder(
-                            iconX, iconY, BOOKMARK_ICON_SIZE, BOOKMARK_ICON_SIZE, 9.5F,
-                            cardTileBg, cardTileBorder, 1.0F
-                    );
-                    int guard = BookmarkManager.getFaviconGuardPx();
-                    float uMax = Math.max(1.0F, (float) (favTex.getImageWidth() - guard)) / (float) favTex.getTextureWidth();
-                    float vMax = Math.max(1.0F, (float) (favTex.getImageHeight() - guard)) / (float) favTex.getTextureHeight();
-                    WebTextureShader.drawClippedTexture4(
-                            favTex.getTextureID(),
-                            iconX, iconY, BOOKMARK_ICON_SIZE, BOOKMARK_ICON_SIZE,
-                            9.5F, 9.5F, 9.5F, 9.5F,
-                            iconX + 4.0F, iconY + 4.0F, BOOKMARK_ICON_SIZE - 8.0F, BOOKMARK_ICON_SIZE - 8.0F,
-                            0.0F, 0.0F, uMax, vMax,
-                            1.0F, 1.0F, 1.0F, 1.0F,
-                            false
-                    );
-                } else {
-                    WebTextureShader.drawRoundedRect(iconX, iconY, BOOKMARK_ICON_SIZE, BOOKMARK_ICON_SIZE, 9.5F, entry.accentColor);
-                    float monoSize = entry.monogram.length() > 1 ? 13.5F : 15.5F;
-                    float monoW = SkijaFontRenderer.getHarmonyTextWidth(entry.monogram, monoSize, SkijaFontRenderer.FontWeight.MEDIUM);
-                    SkijaFontRenderer.drawHarmonyText(
-                            entry.monogram,
-                            iconX + (BOOKMARK_ICON_SIZE - monoW) * 0.5F,
-                            iconY + (BOOKMARK_ICON_SIZE - monoSize) * 0.5F - 0.5F,
-                            monoSize,
-                            0xFFFFFFFF,
-                            SkijaFontRenderer.FontWeight.MEDIUM,
-                            renderScale
-                    );
-                }
-
-                // Active URL left indicator pill
-                if (activeTab != null && !activeTab.isHomeView()) {
-                    String curHost = BookmarkManager.extractHost(activeTab.getEffectiveUrl());
-                    String bmHost = BookmarkManager.extractHost(entry.url);
-                    if (!curHost.isEmpty() && curHost.equals(bmHost)) {
-                        WebTextureShader.drawRoundedRect(this.cardX + 2.5F, iconY + 8.0F, 3.0F, 20.0F, 1.5F, colAccent());
-                    }
-                }
-
-                // HOVER STATE: subtle dim + sleek, pixel-snapped 14×14px coral-slate circular delete badge with crisp 8x micro-cross
-                if (slotHovered) {
-                    hoveredBookmark = entry;
-                    hoveredBookmarkCenterY = iconY + BOOKMARK_ICON_SIZE * 0.5F;
-
-                    WebTextureShader.drawRoundedRect(
-                            iconX, iconY, BOOKMARK_ICON_SIZE, BOOKMARK_ICON_SIZE, 9.5F,
-                            0x330F1219
-                    );
-
-                    float badgeSize = 14.0F;
-                    float badgeX = Math.round(iconX + 25.0F);
-                    float badgeY = Math.round(iconY - 4.0F);
-                    boolean overDeleteBadge = isInside(mx, my, badgeX - 2.0F, badgeY - 2.0F, badgeSize + 4.0F, badgeSize + 4.0F);
-                    int badgeFill = overDeleteBadge ? COL_DANGER_RED_HOVER : COL_DANGER_RED;
-
-                    // Single-pass SDF rounded circle with 1.5px sidebar-matching ring + 8x-supersampled micro cross
-                    WebTextureShader.drawRoundedRectBorder(
-                            badgeX - 1.5F, badgeY - 1.5F, badgeSize + 3.0F, badgeSize + 3.0F,
-                            (badgeSize + 3.0F) * 0.5F,
-                            badgeFill, colChromeBg(), 1.5F
-                    );
-                    JelloWebIcons.drawBadgeCross(badgeX + 2.0F, badgeY + 2.0F, 10.0F, 0xFFFFFFFF);
-                }
+        if (!showHint || homeProgress > 0.99F) {
+            if (homeProgress > 0) {
+                RenderUtil.drawImage(addrBoxX, addrBoxY + 8, 18, 18, Resources.searchPNG,
+                        RenderUtil2.applyAlpha(style.ink, homeProgress * 0.52F), false);
             }
-
-            // Slim 3px rounded capsule scrollbar when bookmarks overflow strip height
-            if (maxScroll > 0.5F) {
-                float trackH = stripH - 10.0F;
-                float thumbH = Math.max(20.0F, trackH * (stripH / totalContentH));
-                float scrollRatio = this.bookmarkScrollOffset / maxScroll;
-                float thumbY = (stripTop + 5.0F + trackH - thumbH) - scrollRatio * (trackH - thumbH);
-                WebTextureShader.drawRoundedRect(this.cardX + SIDEBAR_W - 5.0F, thumbY, 3.0F, thumbH, 1.5F, 0x668C95A6);
-            }
-        } finally {
-            RenderUtil.restoreScissor();
-        }
-
-        // Floating tooltip for top-left Globe (shows Dark/Light mode right-click & Cookie Cleaner hold hint!)
-        if (globeHover) {
-            String tip = dark
-                    ? "Home  ·  Right-click: Light Mode  ·  Hold: Cookies"
-                    : "Home  ·  Right-click: Dark Mode  ·  Hold: Cookies";
-            drawSidebarTooltip(tip, this.cardY + TOPBAR_H * 0.5F, this.cardY + 6.0F, this.cardY + this.cardH - 6.0F, renderScale);
-        } else if (plusHover) {
-            drawSidebarTooltip("Add Bookmark", plusBtnY + BOOKMARK_ICON_SIZE * 0.5F, this.cardY + 6.0F, this.cardY + this.cardH - 6.0F, renderScale);
-        } else if (hoveredBookmark != null) {
-            String tip = hoveredBookmark.title + "  ·  Right-click to edit";
-            drawSidebarTooltip(tip, hoveredBookmarkCenterY, stripTop + 2.0F, stripBottom - 2.0F, renderScale);
-        }
-    }
-
-    private void drawSidebarTooltip(String tip, float centerY, float minY, float maxY, float renderScale) {
-        float tipW = SkijaFontRenderer.getHarmonyTextWidth(tip, 12.0F, SkijaFontRenderer.FontWeight.MEDIUM) + 18.0F;
-        float tipH = 24.0F;
-        float tipX = this.cardX + SIDEBAR_W + 8.0F;
-        float tipY = Math.max(minY, Math.min(maxY - tipH, centerY - tipH * 0.5F));
-        WebTextureShader.drawRoundedRectBorder(tipX, tipY, tipW, tipH, 6.0F, 0xF21E232E, 0x38FFFFFF, 1.0F);
-        SkijaFontRenderer.drawHarmonyText(
-                tip,
-                tipX + 9.0F,
-                tipY + 5.5F,
-                12.0F,
-                0xFFF8FAFC,
-                SkijaFontRenderer.FontWeight.MEDIUM,
-                renderScale
-        );
-    }
-
-    private void drawTopBar(float renderScale, int mx, int my) {
-        List<WebTab> tabs = this.webManager.getTabs();
-        int activeIdx = this.webManager.getActiveTabIndex();
-
-        // ---- 1. Slanted Multi-Tabs (Inactive tabs first, then Active tab on top) ----
-        float tabTopY = this.cardY + 8.0F;
-        int tabH = TOPBAR_H - 8;
-
-        for (int pass = 0; pass < 2; pass++) {
-            for (int i = 0; i < tabs.size(); i++) {
-                boolean isActive = (i == activeIdx);
-                if ((pass == 0 && isActive) || (pass == 1 && !isActive)) {
-                    continue;
-                }
-                WebTab tab = tabs.get(i);
-                float tx = this.tabsStartX + i * this.tabStepW;
-                boolean tabHover = !this.bookmarkModalOpen && hitTestTabIndex(mx, my) == i;
-
-                int fill = isActive ? colTabActive() : (tabHover ? colTabHover() : colTabInactive());
-                int border = isActive ? colTabBorderActive() : colTabBorderInactive();
-
-                JelloWebIcons.drawSlantedTab(tx, tabTopY, Math.round(this.tabDrawW), tabH, this.tabSlantPx, fill, border, isActive);
-
-                if (isActive) {
-                    // Fuse active tab seamlessly into viewport background
-                    RenderUtil.drawRect2(tx + 1.5F, this.cardY + TOPBAR_H - 1.5F, this.tabDrawW - 3.0F, 2.5F, colTabActive());
-                }
-
-                float closeSize = 15.0F;
-                float closeX = tx + this.tabDrawW - this.tabSlantPx - closeSize - 4.0F;
-                float closeY = tabTopY + (tabH - closeSize) * 0.5F + 0.5F;
-                boolean closeHover = tabHover && isInside(mx, my, closeX - 1.0F, closeY - 1.0F, closeSize + 2.0F, closeSize + 2.0F);
-                if (closeHover) {
-                    WebTextureShader.drawRoundedRect(closeX, closeY, closeSize, closeSize, 4.5F, colHoverPill());
-                }
-                if (isActive || tabHover || this.tabStepW >= 95.0F) {
-                    JelloWebIcons.drawSmallClose(
-                            closeX + 2.5F,
-                            closeY + 2.5F,
-                            closeSize - 5.0F,
-                            closeHover ? COL_DANGER_RED_HOVER : (isActive ? colInkSecondary() : colInkMuted())
-                    );
-                }
-
-                float titlePadL = 11.0F;
-                float maxTitleW = Math.max(16.0F, (closeX - 4.0F) - (tx + titlePadL));
-                String displayTitle = truncateToWidth(tab.getDisplayTitle(), 12.0F, maxTitleW);
-                SkijaFontRenderer.drawHarmonyText(
-                        displayTitle,
-                        tx + titlePadL,
-                        tabTopY + (tabH - 12.0F) * 0.5F - 0.5F,
-                        12.0F,
-                        isActive ? colInkPrimary() : colInkSecondary(),
-                        isActive ? SkijaFontRenderer.FontWeight.MEDIUM : SkijaFontRenderer.FontWeight.REGULAR,
-                        renderScale
-                );
-
-                if (tab.isLoading() && !tab.isHomeView()) {
-                    float pulse = 0.45F + 0.45F * (float) Math.sin((double) System.currentTimeMillis() / 180.0);
-                    WebTextureShader.drawRoundedRect(
-                            tx + 8.0F,
-                            this.cardY + TOPBAR_H - 2.5F,
-                            Math.max(16.0F, (this.tabDrawW - this.tabSlantPx - 16.0F) * pulse),
-                            2.0F,
-                            1.0F,
-                            colAccent()
-                    );
-                }
+            float inset = addressInset();
+            addressInput.drawContent(addrBoxX, addrBoxY, addrBoxW, ADDRESS_HEIGHT, inset, ADDRESS_PAD, ADDRESS_FONT, style.ink, style.secondary, scale);
+            RenderUtil.drawRect2(addrBoxX, addrBoxY + ADDRESS_HEIGHT, addrBoxW, 1, style.line);
+            if (addressFocus > 0) {
+                float w = addrBoxW * addressFocus;
+                RenderUtil.drawRect2(addrBoxX + (addrBoxW - w) / 2, addrBoxY + ADDRESS_HEIGHT - 1, w, 2, SELECTED);
             }
         }
+    }
 
-        // Small '+' new-tab button right after the last slanted tab
-        boolean newTabHover = !this.bookmarkModalOpen && isInside(mx, my, this.newTabBtnX, this.newTabBtnY, 24.0F, 24.0F);
-        if (newTabHover) {
-            WebTextureShader.drawRoundedRect(this.newTabBtnX, this.newTabBtnY, 24.0F, 24.0F, 6.0F, colHoverPill());
+    private float addressInset() { return ADDRESS_PAD + Math.round(20 * homeProgress); }
+
+    private int homeCount() {
+        return Math.min(Math.min(5, (int) ((vpW - 32) / 90)), webManager.getBookmarkManager().getBookmarks().size());
+    }
+
+    private float homeStart() { return vpX + vpW / 2 - homeCount() * 45; }
+    private float homeRowY() { return vpY + vpH * 0.48F + 54; }
+
+    private int homeHit(int mx, int my) {
+        if (!webManager.getActiveTab().isHomeView() || homeProgress < 1 || !inside(mx, my, homeStart(), homeRowY(), homeCount() * 90, 64)) return -1;
+        return (int) ((mx - homeStart()) / 90);
+    }
+
+    private void drawHome(float scale, int mx, int my) {
+        float mid = vpX + vpW / 2;
+        float titleY = vpY + vpH * 0.48F - 76;
+        int titleColor = RenderUtil2.applyAlpha(style.ink, 0.8F * homeProgress);
+        float jello = ResourceRegistry.JelloLightFont40.getWidth("Jello");
+        float web = ResourceRegistry.JelloLightFont25.getWidth("Web");
+        float start = mid - (jello + 9 + web) / 2;
+        RenderUtil.drawString(ResourceRegistry.JelloLightFont40, start, titleY, "Jello", titleColor);
+        RenderUtil.drawString(ResourceRegistry.JelloLightFont25, start + jello + 9, titleY + 15, "Web", titleColor);
+        if (homeProgress < 1) return;
+        BookmarkManager bm = webManager.getBookmarkManager();
+        float y = homeRowY();
+        int hover = homeHit(mx, my);
+        for (int i = 0; i < homeCount(); i++) {
+            BookmarkManager.BookmarkEntry item = bm.getBookmarks().get(i);
+            float cx = homeStart() + 45 + i * 90;
+            if (i == hover) style.hover(cx - 43, y, 86, 64, 1);
+            siteIcon(bm.pollFaviconTextureOnRenderThread(item.url), item.monogram, item.accentColor, cx - 14, y + 7, 28, scale);
+            String title = fit(item.title, 13, 82);
+            text(title, cx - WebStyle.width(title, 13) / 2, y + 43, 13, style.secondary, scale);
         }
-        JelloWebIcons.drawPlus(this.newTabBtnX + 5.0F, this.newTabBtnY + 5.0F, 14.0F, newTabHover ? colInkPrimary() : colInkSecondary());
-
-        // ---- 2. Micro Back / Forward / Reload Icons + Rounded Capsule Address Bar ----
-        WebTab active = this.webManager.getActiveTab();
-        boolean canBack = active != null && (active.canGoBack() || (active.isHomeView() && active.getBrowser() != null));
-        boolean canFwd = active != null && active.canGoForward();
-        boolean canReload = active != null && !active.isHomeView();
-
-        boolean backHover = !this.bookmarkModalOpen && canBack && isInside(mx, my, this.navBackX, this.navIconsY, 22.0F, 24.0F);
-        boolean fwdHover = !this.bookmarkModalOpen && canFwd && isInside(mx, my, this.navFwdX, this.navIconsY, 22.0F, 24.0F);
-        boolean reloadHover = !this.bookmarkModalOpen && canReload && isInside(mx, my, this.navReloadX, this.navIconsY, 22.0F, 24.0F);
-
-        if (backHover) {
-            WebTextureShader.drawRoundedRect(this.navBackX, this.navIconsY + 1.0F, 22.0F, 22.0F, 6.0F, colHoverPill());
-        }
-        if (fwdHover) {
-            WebTextureShader.drawRoundedRect(this.navFwdX, this.navIconsY + 1.0F, 22.0F, 22.0F, 6.0F, colHoverPill());
-        }
-        if (reloadHover) {
-            WebTextureShader.drawRoundedRect(this.navReloadX, this.navIconsY + 1.0F, 22.0F, 22.0F, 6.0F, colHoverPill());
-        }
-
-        JelloWebIcons.drawBack(this.navBackX + 3.0F, this.navIconsY + 4.0F, 16.0F,
-                canBack ? (backHover ? colInkPrimary() : colInkSecondary()) : colInkDisabled());
-        JelloWebIcons.drawForward(this.navFwdX + 3.0F, this.navIconsY + 4.0F, 16.0F,
-                canFwd ? (fwdHover ? colInkPrimary() : colInkSecondary()) : colInkDisabled());
-        if (active != null && active.isLoading() && !active.isHomeView()) {
-            JelloWebIcons.drawStop(this.navReloadX + 3.0F, this.navIconsY + 4.0F, 16.0F,
-                    reloadHover ? colInkPrimary() : colInkSecondary());
-        } else {
-            JelloWebIcons.drawReload(this.navReloadX + 3.0F, this.navIconsY + 4.0F, 16.0F,
-                    canReload ? (reloadHover ? colInkPrimary() : colInkSecondary()) : colInkDisabled());
-        }
-
-        // Pill-shaped rounded capsule address bar (height 28px, radius 14px)
-        boolean addrFocused = this.addressInput.isFocused();
-        int addrBorder = colAddressBorder(addrFocused);
-        float addrBorderW = addrFocused ? 1.5F : 1.0F;
-        if (addrFocused) {
-            WebTextureShader.drawRoundedRect(this.addrBoxX - 2.0F, this.addrBoxY - 2.0F, this.addrBoxW + 4.0F, this.addrBoxH + 4.0F, 16.0F, 0x2458A6FF);
-        }
-        WebTextureShader.drawRoundedRectBorder(
-                this.addrBoxX, this.addrBoxY, this.addrBoxW, this.addrBoxH,
-                14.0F, colAddressBg(), addrBorder, addrBorderW
-        );
-        this.addressInput.drawContent(
-                this.addrBoxX, this.addrBoxY, this.addrBoxW, this.addrBoxH,
-                13.0F, 13.0F, 12.5F,
-                colInkPrimary(), colInkMuted(), renderScale
-        );
-
-        // ---- 3. Right Vertical Divider '|' + Window Controls '—' '□' '×' ----
-        float dividerX = this.btnMinX - 8.0F;
-        RenderUtil.drawRect2(dividerX, this.cardY + (TOPBAR_H - 20.0F) * 0.5F, 1.0F, 20.0F, colDivider());
-
-        boolean minHover = !this.bookmarkModalOpen && isInside(mx, my, this.btnMinX, this.winBtnY, this.winBtnW, this.winBtnH);
-        boolean maxHover = !this.bookmarkModalOpen && isInside(mx, my, this.btnMaxX, this.winBtnY, this.winBtnW, this.winBtnH);
-        boolean closeHover = !this.bookmarkModalOpen && isInside(mx, my, this.btnCloseX, this.winBtnY, this.winBtnW, this.winBtnH);
-
-        if (minHover) {
-            WebTextureShader.drawRoundedRect(this.btnMinX, this.winBtnY, this.winBtnW, this.winBtnH, 7.0F, colHoverPill());
-        }
-        if (maxHover) {
-            WebTextureShader.drawRoundedRect(this.btnMaxX, this.winBtnY, this.winBtnW, this.winBtnH, 7.0F, colHoverPill());
-        }
-        if (closeHover) {
-            WebTextureShader.drawRoundedRect(this.btnCloseX, this.winBtnY, this.winBtnW, this.winBtnH, 7.0F, COL_DANGER_RED);
-        }
-
-        JelloWebIcons.drawMinimize(this.btnMinX + 7.0F, this.winBtnY + 6.0F, 16.0F, minHover ? colInkPrimary() : colInkSecondary());
-        JelloWebIcons.drawMaximize(this.btnMaxX + 7.0F, this.winBtnY + 6.0F, 16.0F, this.webManager.isMaximized(), maxHover ? colInkPrimary() : colInkSecondary());
-        JelloWebIcons.drawWindowClose(this.btnCloseX + 7.0F, this.winBtnY + 6.0F, 16.0F, closeHover ? 0xFFFFFFFF : colInkSecondary());
     }
 
     private void drawMainViewport(float renderScale, int mx, int my) {
         WebTab activeTab = this.webManager.getActiveTab();
-        if (activeTab == null || activeTab.isHomeView()) {
-            drawHomeEmptyView(renderScale);
+        if (activeTab == null || activeTab.isHomeView() || homeProgress > 0) {
+            drawHome(renderScale, mx, my);
             return;
         }
+        if (WebView2Host.isSupported() && WebView2Host.getInstance().isAvailable()) return;
 
         JelloWebManager.CefInitState initState = this.webManager.getInitState();
         if (initState == JelloWebManager.CefInitState.FAILED) {
@@ -1463,9 +945,9 @@ public class JelloWebScreen extends Screen {
         float texLogicalW = (float) ((double) browser.getGlTexWidth() / physScale);
         float texLogicalH = (float) ((double) browser.getGlTexHeight() / physScale);
 
-        // If within 2 pixels of current vpW/vpH, snap to exact vpW/vpH for 1:1 texel alignment;
-        // otherwise render unstretched 1:1 top-left anchored (cropping or leaving clean windowBG margin for ~20ms)
-        boolean exactMatch = Math.abs(texLogicalW - this.vpW) <= 2.5F && Math.abs(texLogicalH - this.vpH) <= 2.5F;
+        // 容差不得吃掉整列纹理，否则双线性采样会把文字拉糊。
+        boolean exactMatch = Math.abs(texLogicalW - vpW) * physScale < 0.01F
+                && Math.abs(texLogicalH - vpH) * physScale < 0.01F;
         if (exactMatch) {
             WebTextureShader.drawBrowserViewportTexture(
                     texId,
@@ -1511,70 +993,6 @@ public class JelloWebScreen extends Screen {
                 );
             }
         }
-
-        // Edge-style slim 2.5px loading progress bar at top of viewport
-        if (activeTab.isLoading()) {
-            float prog = Math.max(0.10F, Math.min(0.96F, activeTab.getLoadingProgress()));
-            WebTextureShader.drawRoundedRect(this.vpX, this.vpY, this.vpW * prog, 2.5F, 1.25F, colAccent());
-        }
-
-        // Temporary Chrome-style zoom pill indicator in top-right of viewport ("125%")
-        long zoomAgeMs = System.currentTimeMillis() - this.zoomHudTimestampMs;
-        if (zoomAgeMs >= 0L && zoomAgeMs < 1300L) {
-            float alpha = zoomAgeMs < 950L ? 1.0F : Math.max(0.0F, 1.0F - (zoomAgeMs - 950L) / 350.0F);
-            String zoomText = this.zoomHudPercent + "%";
-            float zw = SkijaFontRenderer.getHarmonyTextWidth(zoomText, 12.5F, SkijaFontRenderer.FontWeight.MEDIUM);
-            float pillW = zw + 22.0F;
-            float pillH = 26.0F;
-            float pillX = this.vpX + this.vpW - pillW - 14.0F;
-            float pillY = this.vpY + 12.0F;
-            WebTextureShader.drawRoundedRectBorder(
-                    pillX, pillY, pillW, pillH, 13.0F,
-                    RenderUtil2.applyAlpha(0xEE1E232E, alpha * 0.94F),
-                    RenderUtil2.applyAlpha(0x44FFFFFF, alpha * 0.35F),
-                    1.0F
-            );
-            SkijaFontRenderer.drawHarmonyText(
-                    zoomText,
-                    pillX + (pillW - zw) * 0.5F,
-                    pillY + 6.0F,
-                    12.5F,
-                    RenderUtil2.applyAlpha(0xFFF8FAFC, alpha),
-                    SkijaFontRenderer.FontWeight.MEDIUM,
-                    renderScale
-            );
-        }
-    }
-
-    private void drawHomeEmptyView(float renderScale) {
-        String heroTitle = "Jello Web";
-        float titleSize = 42.0F;
-        float titleW = SkijaFontRenderer.getHarmonyTextWidth(heroTitle, titleSize, SkijaFontRenderer.FontWeight.LIGHT);
-        float centerX = this.vpX + this.vpW * 0.5F;
-        float centerY = this.vpY + this.vpH * 0.5F;
-
-        SkijaFontRenderer.drawHarmonyText(
-                heroTitle,
-                centerX - titleW * 0.5F,
-                centerY - 30.0F,
-                titleSize,
-                colInkPrimary(),
-                SkijaFontRenderer.FontWeight.LIGHT,
-                renderScale
-        );
-
-        String subtitle = "Enter a URL above or select a bookmark on the left";
-        float subSize = 13.5F;
-        float subW = SkijaFontRenderer.getHarmonyTextWidth(subtitle, subSize, SkijaFontRenderer.FontWeight.REGULAR);
-        SkijaFontRenderer.drawHarmonyText(
-                subtitle,
-                centerX - subW * 0.5F,
-                centerY + 24.0F,
-                subSize,
-                colInkMuted(),
-                SkijaFontRenderer.FontWeight.REGULAR,
-                renderScale
-        );
     }
 
     private void drawCefInitializingView(float renderScale) {
@@ -1588,7 +1006,7 @@ public class JelloWebScreen extends Screen {
                 centerX - titleW * 0.5F,
                 centerY - 52.0F,
                 32.0F,
-                colInkPrimary(),
+                style.ink,
                 SkijaFontRenderer.FontWeight.LIGHT,
                 renderScale
         );
@@ -1598,9 +1016,9 @@ public class JelloWebScreen extends Screen {
         float barX = centerX - barW * 0.5F;
         float barY = centerY + 2.0F;
 
-        WebTextureShader.drawRoundedRect(barX, barY, barW, barH, 3.0F, isDark() ? 0xFF282E3D : 0xFFE5E8F0);
+        WebTextureShader.drawRoundedRect(barX, barY, barW, barH, 3.0F, style.line);
         float progress = Math.max(0.06F, Math.min(1.0F, this.webManager.getProgressFraction()));
-        WebTextureShader.drawRoundedRect(barX, barY, barW * progress, barH, 3.0F, colAccent());
+        WebTextureShader.drawRoundedRect(barX, barY, barW * progress, barH, 3.0F, WebStyle.SELECTED);
 
         String status = this.webManager.getStatusMessage();
         float stW = SkijaFontRenderer.getHarmonyTextWidth(status, 12.5F, SkijaFontRenderer.FontWeight.REGULAR);
@@ -1609,7 +1027,7 @@ public class JelloWebScreen extends Screen {
                 centerX - stW * 0.5F,
                 barY + 16.0F,
                 12.5F,
-                colInkSecondary(),
+                style.secondary,
                 SkijaFontRenderer.FontWeight.REGULAR,
                 renderScale
         );
@@ -1621,19 +1039,19 @@ public class JelloWebScreen extends Screen {
 
         String errTitle = "Unable to start Chromium runtime";
         float tw = SkijaFontRenderer.getHarmonyTextWidth(errTitle, 18.0F, SkijaFontRenderer.FontWeight.MEDIUM);
-        SkijaFontRenderer.drawHarmonyText(errTitle, centerX - tw * 0.5F, centerY - 38.0F, 18.0F, colInkPrimary(), SkijaFontRenderer.FontWeight.MEDIUM, renderScale);
+        SkijaFontRenderer.drawHarmonyText(errTitle, centerX - tw * 0.5F, centerY - 38.0F, 18.0F, style.ink, SkijaFontRenderer.FontWeight.MEDIUM, renderScale);
 
         String detail = this.webManager.getErrorMessage() != null ? this.webManager.getErrorMessage() : "Check network connection or jcef-bundle permissions.";
-        String clipped = truncateToWidth(detail, 12.0F, this.vpW - 80.0F);
+        String clipped = WebStyle.fit(detail, 12.0F, this.vpW - 80.0F);
         float dw = SkijaFontRenderer.getHarmonyTextWidth(clipped, 12.0F, SkijaFontRenderer.FontWeight.REGULAR);
-        SkijaFontRenderer.drawHarmonyText(clipped, centerX - dw * 0.5F, centerY - 10.0F, 12.0F, colInkMuted(), SkijaFontRenderer.FontWeight.REGULAR, renderScale);
+        SkijaFontRenderer.drawHarmonyText(clipped, centerX - dw * 0.5F, centerY - 10.0F, 12.0F, style.secondary, SkijaFontRenderer.FontWeight.REGULAR, renderScale);
 
         float btnW = 96.0F;
         float btnH = 30.0F;
         float btnX = centerX - btnW * 0.5F;
         float btnY = centerY + 18.0F;
-        boolean hover = !this.bookmarkModalOpen && isInside(mx, my, btnX, btnY, btnW, btnH);
-        WebTextureShader.drawRoundedRect(btnX, btnY, btnW, btnH, 8.0F, hover ? 0xFF2563EB : COL_ACCENT_BLUE);
+        boolean hover = !overlayOpen() && isInside(mx, my, btnX, btnY, btnW, btnH);
+        WebTextureShader.drawRoundedRect(btnX, btnY, btnW, btnH, 8.0F, hover ? 0xFF29B8FF : SELECTED);
         String retry = "Retry";
         float rw = SkijaFontRenderer.getHarmonyTextWidth(retry, 12.5F, SkijaFontRenderer.FontWeight.MEDIUM);
         SkijaFontRenderer.drawHarmonyText(retry, centerX - rw * 0.5F, btnY + 8.0F, 12.5F, 0xFFFFFFFF, SkijaFontRenderer.FontWeight.MEDIUM, renderScale);
@@ -1644,138 +1062,75 @@ public class JelloWebScreen extends Screen {
         float centerY = this.vpY + this.vpH * 0.5F;
         String msg = "Loading " + BookmarkManager.extractHost(tab.getEffectiveUrl()) + "...";
         float mw = SkijaFontRenderer.getHarmonyTextWidth(msg, 13.5F, SkijaFontRenderer.FontWeight.REGULAR);
-        SkijaFontRenderer.drawHarmonyText(msg, centerX - mw * 0.5F, centerY - 7.0F, 13.5F, colInkMuted(), SkijaFontRenderer.FontWeight.REGULAR, renderScale);
+        SkijaFontRenderer.drawHarmonyText(msg, centerX - mw * 0.5F, centerY - 7.0F, 13.5F, style.secondary, SkijaFontRenderer.FontWeight.REGULAR, renderScale);
     }
 
-    private void drawBookmarkModal(float renderScale, int mx, int my) {
-        boolean dark = isDark();
-        boolean isEdit = this.editingBookmarkIndex >= 0;
-
-        // Dimmed rounded overlay across the card
-        WebTextureShader.drawRoundedRect4(
-                this.cardX, this.cardY, this.cardW, this.cardH,
-                WINDOW_RADIUS, WINDOW_RADIUS, WINDOW_RADIUS, WINDOW_RADIUS,
-                dark ? 0x660B0D13 : 0x45181D26
-        );
-
-        int modalSurface = dark ? 0xFF1E222D : 0xFFFFFFFF;
-        int modalBorder = dark ? 0xFF343B4E : COL_DIVIDER_LIGHT;
-        int inputBg = dark ? 0xFF141720 : 0xFFF8FAFC;
-        int inputIdleBorder = dark ? 0xFF32384A : 0xFFD8DCE6;
-
-        RenderUtil.drawRoundedRect(this.modalX + 4.0F, this.modalY + 6.0F, this.modalW - 8.0F, this.modalH - 8.0F, 18.0F, dark ? 0.72F : 0.55F);
-        WebTextureShader.drawRoundedRectBorder(
-                this.modalX, this.modalY, this.modalW, this.modalH,
-                14.0F, modalSurface, modalBorder, 1.0F
-        );
-
-        SkijaFontRenderer.drawHarmonyText(
-                isEdit ? "Edit Bookmark" : "Add Bookmark",
-                this.modalX + 20.0F,
-                this.modalY + 18.0F,
-                16.0F,
-                colInkPrimary(),
-                SkijaFontRenderer.FontWeight.MEDIUM,
-                renderScale
-        );
-
-        // Name field
-        SkijaFontRenderer.drawHarmonyText("Name", this.modalX + 20.0F, this.modalY + 45.0F, 11.5F, colInkSecondary(), SkijaFontRenderer.FontWeight.REGULAR, renderScale);
-        float fieldX = this.modalX + 20.0F;
-        float fieldW = this.modalW - 40.0F;
-        float titleBoxY = this.modalY + 62.0F;
-        WebTextureShader.drawRoundedRectBorder(
-                fieldX, titleBoxY, fieldW, 32.0F, 8.0F,
-                inputBg,
-                this.modalTitleInput.isFocused() ? 0xFF58A6FF : inputIdleBorder,
-                this.modalTitleInput.isFocused() ? 1.5F : 1.0F
-        );
-        this.modalTitleInput.drawContent(fieldX, titleBoxY, fieldW, 32.0F, 10.0F, 10.0F, 12.5F, colInkPrimary(), colInkMuted(), renderScale);
-
-        // URL field
-        SkijaFontRenderer.drawHarmonyText("URL", this.modalX + 20.0F, this.modalY + 98.0F, 11.5F, colInkSecondary(), SkijaFontRenderer.FontWeight.REGULAR, renderScale);
-        float urlBoxY = this.modalY + 114.0F;
-        WebTextureShader.drawRoundedRectBorder(
-                fieldX, urlBoxY, fieldW, 32.0F, 8.0F,
-                inputBg,
-                this.modalUrlInput.isFocused() ? 0xFF58A6FF : inputIdleBorder,
-                this.modalUrlInput.isFocused() ? 1.5F : 1.0F
-        );
-        this.modalUrlInput.drawContent(fieldX, urlBoxY, fieldW, 32.0F, 10.0F, 10.0F, 12.5F, colInkPrimary(), colInkMuted(), renderScale);
-
-        // Quick preset chips
-        float chipX = fieldX;
-        float chipY = this.modalY + 156.0F;
-        for (BookmarkManager.PresetSite preset : BookmarkManager.QUICK_PRESETS) {
-            float cw = SkijaFontRenderer.getHarmonyTextWidth(preset.title, 11.5F, SkijaFontRenderer.FontWeight.REGULAR) + 16.0F;
-            if (chipX + cw > this.modalX + this.modalW - 20.0F) {
-                break;
-            }
-            boolean chipHover = isInside(mx, my, chipX, chipY, cw, 22.0F);
-            int chipFill = dark
-                    ? (chipHover ? 0xFF28354E : 0xFF262B38)
-                    : (chipHover ? 0xFFEFF6FF : 0xFFF1F3F7);
-            int chipBorder = dark
-                    ? (chipHover ? 0xFF60A5FA : 0xFF363D50)
-                    : (chipHover ? 0xFF93C5FD : 0xFFE2E6EE);
-            WebTextureShader.drawRoundedRectBorder(chipX, chipY, cw, 22.0F, 11.0F, chipFill, chipBorder, 1.0F);
-            SkijaFontRenderer.drawHarmonyText(
-                    preset.title,
-                    chipX + 8.0F,
-                    chipY + 4.5F,
-                    11.5F,
-                    chipHover ? colAccent() : colInkSecondary(),
-                    SkijaFontRenderer.FontWeight.REGULAR,
-                    renderScale
-            );
-            chipX += cw + 6.0F;
-        }
-
-        // Footer buttons: optional Delete (in Edit mode on left) + Cancel & Save (on right)
-        float btnY = this.modalY + this.modalH - 46.0F;
-
-        if (isEdit) {
-            float delX = this.modalX + 20.0F;
-            boolean delHover = isInside(mx, my, delX, btnY, 72.0F, 30.0F);
-            int delBg = dark
-                    ? (delHover ? 0x40E5484D : 0x26E5484D)
-                    : (delHover ? 0xFFFEE2E2 : 0xFFFEF2F2);
-            int delBorder = delHover ? COL_DANGER_RED_HOVER : (dark ? 0x66E5484D : 0xFFFECACA);
-            WebTextureShader.drawRoundedRectBorder(delX, btnY, 72.0F, 30.0F, 8.0F, delBg, delBorder, 1.0F);
-            String delLbl = "Delete";
-            float delW = SkijaFontRenderer.getHarmonyTextWidth(delLbl, 12.5F, SkijaFontRenderer.FontWeight.REGULAR);
-            SkijaFontRenderer.drawHarmonyText(delLbl, delX + (72.0F - delW) * 0.5F, btnY + 8.0F, 12.5F,
-                    dark ? 0xFFF87171 : 0xFFDC2626, SkijaFontRenderer.FontWeight.REGULAR, renderScale);
-        }
-
-        float cancelX = this.modalX + this.modalW - 186.0F;
-        float saveX = this.modalX + this.modalW - 100.0F;
-
-        boolean cancelHover = isInside(mx, my, cancelX, btnY, 76.0F, 30.0F);
-        boolean saveHover = isInside(mx, my, saveX, btnY, 80.0F, 30.0F);
-
-        int cancelBg = dark
-                ? (cancelHover ? 0xFF323848 : 0xFF282D3B)
-                : (cancelHover ? 0xFFE4E7EE : 0xFFF1F3F7);
-        WebTextureShader.drawRoundedRect(cancelX, btnY, 76.0F, 30.0F, 8.0F, cancelBg);
-        String cancelLbl = "Cancel";
-        float cancelW = SkijaFontRenderer.getHarmonyTextWidth(cancelLbl, 12.5F, SkijaFontRenderer.FontWeight.REGULAR);
-        SkijaFontRenderer.drawHarmonyText(cancelLbl, cancelX + (76.0F - cancelW) * 0.5F, btnY + 8.0F, 12.5F, colInkSecondary(), SkijaFontRenderer.FontWeight.REGULAR, renderScale);
-
-        boolean canSubmit = !this.modalUrlInput.getText().trim().isEmpty();
-        int saveBg = canSubmit ? (saveHover ? 0xFF2563EB : COL_ACCENT_BLUE) : (dark ? 0xFF283A5E : 0xFF93C5FD);
-        WebTextureShader.drawRoundedRect(saveX, btnY, 80.0F, 30.0F, 8.0F, saveBg);
-        String saveLbl = "Save";
-        float saveW = SkijaFontRenderer.getHarmonyTextWidth(saveLbl, 13.0F, SkijaFontRenderer.FontWeight.REGULAR);
-        SkijaFontRenderer.drawHarmonyText(saveLbl, saveX + (80.0F - saveW) * 0.5F, btnY + 7.5F, 13.0F,
-                canSubmit ? 0xFFFFFFFF : 0xAAFFFFFF, SkijaFontRenderer.FontWeight.REGULAR, renderScale);
+    private void leavePage() {
+        browserViewportFocused = false;
+        webView2FocusedUrl = "";
+        WebTab tab = webManager.getActiveTab();
+        if (tab.getBrowser() != null) tab.getBrowser().setFocus(false);
+        if (WebView2Host.isSupported()) WebView2Host.getInstance().refocusParent();
     }
 
-    private static final int COL_DIVIDER_LIGHT = 0xFFE1E4EB;
+    private void restoreAddress() {
+        addressInput.setFocused(false, false);
+        WebTab tab = webManager.getActiveTab();
+        lastSyncedTabId = tab.id;
+        lastSyncedAddressUrl = tab.getEffectiveUrl();
+        addressInput.setText(lastSyncedAddressUrl);
+    }
 
-    // =========================================================================
-    // Mouse & Keyboard Event Routing
-    // =========================================================================
+    private void focusAddress() {
+        leavePage();
+        addressInput.setFocused(true, true);
+        addressInput.selectAll();
+    }
+
+    private void openTab(boolean restore) {
+        restoreAddress();
+        if (restore && webManager.reopenLastClosedTab()) {
+            browserViewportFocused = true;
+            return;
+        }
+        webManager.createNewTab(null, true);
+        restoreAddress();
+        focusAddress();
+    }
+
+    private void cycleTab(boolean backwards) {
+        int count = webManager.getTabs().size();
+        if (count < 2) return;
+        addressInput.setFocused(false, false);
+        webManager.setActiveTabIndex(Math.floorMod(webManager.getActiveTabIndex() + (backwards ? -1 : 1), count));
+        browserViewportFocused = !webManager.getActiveTab().isHomeView();
+        restoreAddress();
+    }
+
+    private void navigate(String address) {
+        if (!address.isBlank()) {
+            WebTab tab = webManager.getActiveTab();
+            nativeOwner = tab;
+            tab.navigate(address, webManager);
+            if (tab.getBrowser() != null) tab.getBrowser().setFocus(true);
+        }
+        restoreAddress();
+        browserViewportFocused = !webManager.getActiveTab().isHomeView();
+    }
+
+    private void openAddBookmarkModal() {
+        leavePage();
+        restoreAddress();
+        editor.open(-1, webManager.getActiveTab());
+        editor.layout(vpX, cardY, cardY + cardH, 0);
+    }
+
+    private void openCookieCleanerModal() {
+        leavePage();
+        restoreAddress();
+        cookies.open();
+        cookies.layout(cardX, cardY, cardW, cardH, 0);
+    }
 
     @Override
     public boolean onClick(int rawMouseX, int rawMouseY, int mouseButton) {
@@ -1784,18 +1139,17 @@ public class JelloWebScreen extends Screen {
         int mx = localMouse[0];
         int my = localMouse[1];
 
-        // 0. Cookie Cleaner Modal Active
-        if (this.cookieModalOpen) {
-            handleCookieModalClick(mx, my, mouseButton);
+        boolean left = mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT;
+        boolean middle = mouseButton == GLFW.GLFW_MOUSE_BUTTON_MIDDLE;
+        if (cookies.isOpen()) {
+            if (left) cookies.click(mx, my);
             return true;
         }
-
-        // 1. Bookmark Modal Active
-        if (this.bookmarkModalOpen) {
-            handleModalClick(mx, my, mouseButton);
+        if (editor.isOpen()) {
+            if (left) editor.click(mx, my);
             return true;
         }
-
+        if (rail.pressed()) return true;
         // 1b. Webpage Right-Click Context Menu Active
         if (this.webContextMenuOpen) {
             if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT && isInside(mx, my, this.ctxMenuX, this.ctxMenuY, this.ctxMenuW, this.ctxMenuH)) {
@@ -1819,32 +1173,6 @@ public class JelloWebScreen extends Screen {
             return true;
         }
 
-        // Unfocus address bar unless clicked inside it
-        if (!isInside(mx, my, this.addrBoxX, this.addrBoxY, this.addrBoxW, this.addrBoxH)) {
-            this.addressInput.setFocused(false, false);
-        }
-
-        // 2. Window Edge / Corner Resize Grab (when not maximized and left mouse button pressed on 7px border)
-        if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT && !this.webManager.isMaximized()) {
-            int resizeMask = hitTestResizeEdges(mx, my);
-            // Don't hijack the top-right close button or bottom-left '+' button interior, only actual outer edges/corners
-            boolean overWinControls = isInside(mx, my, this.btnMinX, this.winBtnY, (this.btnCloseX + this.winBtnW) - this.btnMinX, this.winBtnH);
-            boolean overPlusBtn = isInside(mx, my, this.cardX + 10.0F, this.cardY + this.cardH - ADD_CELL_H + 9.0F, BOOKMARK_ICON_SIZE, BOOKMARK_ICON_SIZE);
-            boolean overGlobeBtn = isInside(mx, my, this.cardX + 8.0F, this.cardY + 6.0F, SIDEBAR_W - 16.0F, TOPBAR_H - 12.0F);
-            if (resizeMask != EDGE_NONE && !overWinControls && !overPlusBtn && !overGlobeBtn) {
-                this.browserViewportFocused = false;
-                this.activeResizeMask = resizeMask;
-                this.dragStartMouseX = mx;
-                this.dragStartMouseY = my;
-                this.dragStartCardX = this.cardX;
-                this.dragStartCardY = this.cardY;
-                this.dragStartCardW = this.cardW;
-                this.dragStartCardH = this.cardH;
-                this.lastLiveResizeNotifyMs = System.currentTimeMillis();
-                return true;
-            }
-        }
-
         // 2.5 While cloud-game 3D pointer lock is active, forward all mouse clicks straight to viewport center!
         if (this.webPointerLocked) {
             if (activeTab != null && !activeTab.isHomeView()) {
@@ -1866,6 +1194,46 @@ public class JelloWebScreen extends Screen {
             return true;
         }
 
+        if (left && inside(mx, my, addrBoxX, addrBoxY, addrBoxW, ADDRESS_HEIGHT)) {
+            leavePage();
+            addressInput.handleMouseClick(addrBoxX, addrBoxY, addrBoxW, ADDRESS_HEIGHT, mx, my, addressInset(), ADDRESS_FONT);
+            return true;
+        }
+        if (addressInput.isFocused()) restoreAddress();
+        // 2. Window Edge / Corner Resize Grab (when not maximized and left mouse button pressed on 7px border)
+        if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT && !this.webManager.isMaximized()) {
+            int resizeMask = hitTestResizeEdges(mx, my);
+            // Don't hijack the top-right close button or bottom-left '+' button interior, only actual outer edges/corners
+            boolean overWinControls = isInside(mx, my, this.btnMinX, this.winBtnY, (this.btnCloseX + this.winBtnW) - this.btnMinX, this.winBtnH);
+            boolean overPlusBtn = rail.footer(mx, my);
+            boolean overGlobeBtn = isInside(mx, my, this.cardX + 8.0F, this.cardY + 6.0F, SIDEBAR_W - 16.0F, TOPBAR_H - 12.0F);
+            if (resizeMask != EDGE_NONE && !overWinControls && !overPlusBtn && !overGlobeBtn) {
+                this.browserViewportFocused = false;
+                this.activeResizeMask = resizeMask;
+                this.dragStartMouseX = mx;
+                this.dragStartMouseY = my;
+                this.dragStartCardX = this.cardX;
+                this.dragStartCardY = this.cardY;
+                this.dragStartCardW = this.cardW;
+                this.dragStartCardH = this.cardH;
+                this.lastLiveResizeNotifyMs = System.currentTimeMillis();
+                return true;
+            }
+        }
+
+        if (inside(mx, my, vpX, vpY, vpW, vpH) && (activeTab.isHomeView() || homeProgress > 0)) {
+            int shortcut = homeHit(mx, my);
+            if (shortcut >= 0) {
+                BookmarkManager.BookmarkEntry item = webManager.getBookmarkManager().getBookmarks().get(shortcut);
+                if (left) navigate(item.url);
+                else if (middle) webManager.createNewTab(item.url, false);
+                else if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
+                    rail.reveal(shortcut);
+                    editor.open(shortcut, activeTab);
+                }
+            }
+            return true;
+        }
         // 3. Click inside Live Browser Viewport
         if (isInside(mx, my, this.vpX, this.vpY, this.vpW, this.vpH)) {
             this.browserViewportFocused = true;
@@ -1880,6 +1248,7 @@ public class JelloWebScreen extends Screen {
                 }
                 LwjglCefBrowserOsr browser = activeTab.getBrowser();
                 if (browser != null) {
+                    browser.setFocus(true);
                     int awtBtn = GlfwToAwtKeyMapper.glfwMouseButtonToAwt(mouseButton);
                     if (awtBtn != java.awt.event.MouseEvent.NOBUTTON) {
                         int downMask = GlfwToAwtKeyMapper.glfwMouseButtonDownMask(mouseButton);
@@ -1909,12 +1278,7 @@ public class JelloWebScreen extends Screen {
             return true;
         }
 
-        // Clicking outside viewport unfocuses browser keyboard capture
-        this.browserViewportFocused = false;
-        if (activeTab != null && activeTab.getBrowser() != null) {
-            activeTab.getBrowser().setFocus(false);
-        }
-
+        leavePage();
         // 4. Left Sidebar: Top-Left Globe (Short Left-click = Home, Long-press Left = Cookie Cleaner, Right-click = Toggle Dark/Light Mode!)
         if (isInside(mx, my, this.cardX, this.cardY, SIDEBAR_W, TOPBAR_H)) {
             if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
@@ -1929,53 +1293,44 @@ public class JelloWebScreen extends Screen {
             }
         }
 
-        // 5. Left Sidebar: Bottom-Up Bookmark Strip (Left-click = Delete Badge or Navigate, Right-click = Edit Bookmark Modal!)
-        int bmIdx = hitTestBookmarkIndex(mx, my);
-        if (bmIdx >= 0) {
-            List<BookmarkManager.BookmarkEntry> entries = this.webManager.getBookmarkManager().getBookmarks();
-            if (bmIdx < entries.size()) {
-                if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
-                    openEditBookmarkModal(bmIdx, entries.get(bmIdx));
-                    return true;
-                }
-                if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-                    float addCellTop = this.cardY + this.cardH - ADD_CELL_H;
-                    float stripBottom = addCellTop - 1.0F;
-                    float iconX = this.cardX + (SIDEBAR_W - BOOKMARK_ICON_SIZE) * 0.5F;
-                    float iconY = stripBottom - 8.0F - BOOKMARK_ICON_SIZE - (bmIdx * BOOKMARK_SLOT_PITCH) + this.bookmarkScrollOffset;
-
-                    float badgeSize = 14.0F;
-                    float badgeX = Math.round(iconX + 25.0F);
-                    float badgeY = Math.round(iconY - 4.0F);
-
-                    if (isInside(mx, my, badgeX - 2.0F, badgeY - 2.0F, badgeSize + 4.0F, badgeSize + 4.0F)) {
-                        this.webManager.getBookmarkManager().removeBookmark(bmIdx);
-                    } else {
-                        BookmarkManager.BookmarkEntry chosen = entries.get(bmIdx);
-                        WebTab target = this.webManager.getActiveTab();
-                        if (target != null) {
-                            target.navigate(chosen.url, this.webManager);
-                            this.addressInput.setText(target.getEffectiveUrl());
-                            this.lastSyncedAddressUrl = target.getEffectiveUrl();
-                            this.browserViewportFocused = true;
-                        }
-                    }
-                    return true;
-                }
+        int bookmark = rail.hit(mx, my);
+        if (bookmark >= 0) {
+            BookmarkManager.BookmarkEntry entry = webManager.getBookmarkManager().getBookmarks().get(bookmark);
+            if (left) rail.press(bookmark, mx, my);
+            else if (middle) webManager.createNewTab(entry.url, false);
+            else if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
+                editor.open(bookmark, activeTab);
+                editor.layout(vpX, cardY, cardY + cardH, 0);
             }
-        }
-
-        if (mouseButton != GLFW.GLFW_MOUSE_BUTTON_LEFT && mouseButton != GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
-            return super.onClick(rawMouseX, rawMouseY, mouseButton);
-        }
-
-        // 6. Address Bar
-        if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT
-                && isInside(mx, my, this.addrBoxX, this.addrBoxY, this.addrBoxW, this.addrBoxH)) {
-            this.addressInput.handleMouseClick(this.addrBoxX, this.addrBoxY, this.addrBoxW, this.addrBoxH, mx, my, 13.0F, 12.5F);
             return true;
         }
-
+        if (left && rail.footer(mx, my)) {
+            if (!rail.undo()) openAddBookmarkModal();
+            return true;
+        }
+        if (left && inside(mx, my, cookiesX, navIconsY, 66, 28)) {
+            openCookieCleanerModal();
+            return true;
+        }
+        if (left && inside(mx, my, themeX, navIconsY, 48, 28)) {
+            webManager.setDarkMode(!isDark());
+            return true;
+        }
+        if (left && inside(mx, my, newTabBtnX, newTabBtnY, 28, 28)) {
+            openTab(false);
+            return true;
+        }
+        if (tabs.contains(mx, my)) {
+            if (left && tabs.arrows(mx, my)) return true;
+            int index = tabs.hit(mx, my);
+            if (index >= 0) {
+                if (middle || left && tabs.closeAt(index, mx, my)) webManager.closeTab(index, true);
+                else if (left) webManager.setActiveTabIndex(index);
+                browserViewportFocused = !webManager.getActiveTab().isHomeView();
+                restoreAddress();
+            }
+            return true;
+        }
         // 7. Window Control Buttons: — □ ×
         if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             if (isInside(mx, my, this.btnMinX, this.winBtnY, this.winBtnW, this.winBtnH)) {
@@ -1992,63 +1347,16 @@ public class JelloWebScreen extends Screen {
             }
         }
 
-        // 8. Navigation Buttons: < > ↻
-        if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT && activeTab != null) {
-            if (isInside(mx, my, this.navBackX, this.navIconsY, 22.0F, 24.0F)) {
-                activeTab.goBack();
-                return true;
-            }
-            if (isInside(mx, my, this.navFwdX, this.navIconsY, 22.0F, 24.0F)) {
-                activeTab.goForward();
-                return true;
-            }
-            if (isInside(mx, my, this.navReloadX, this.navIconsY, 22.0F, 24.0F)) {
-                activeTab.reloadOrStop();
-                return true;
-            }
-        }
-
-        // 9. Slanted Multi-Tabs & '+' New Tab Button
-        int clickedTabIdx = hitTestTabIndex(mx, my);
-        if (clickedTabIdx >= 0) {
-            if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
-                this.webManager.closeTab(clickedTabIdx, true);
-                return true;
-            }
-            float tx = this.tabsStartX + clickedTabIdx * this.tabStepW;
-            float tabTopY = this.cardY + 8.0F;
-            int tabH = TOPBAR_H - 8;
-            float closeSize = 15.0F;
-            float closeX = tx + this.tabDrawW - this.tabSlantPx - closeSize - 4.0F;
-            float closeY = tabTopY + (tabH - closeSize) * 0.5F + 0.5F;
-            if (isInside(mx, my, closeX - 1.0F, closeY - 1.0F, closeSize + 2.0F, closeSize + 2.0F)) {
-                this.webManager.closeTab(clickedTabIdx, true);
-            } else {
-                this.webManager.setActiveTabIndex(clickedTabIdx);
-                WebTab newlyActive = this.webManager.getActiveTab();
-                this.browserViewportFocused = newlyActive != null && !newlyActive.isHomeView();
-            }
+        if (left && inside(mx, my, navBackX, navIconsY, 88, 28)) {
+            if (mx < navBackX + 28 && activeTab.canGoBack()) activeTab.goBack();
+            else if (mx >= navFwdX && mx < navFwdX + 28 && activeTab.canGoForward()) activeTab.goForward();
+            else if (mx >= navReloadX && !activeTab.isHomeView()) activeTab.reloadOrStop();
+            browserViewportFocused = !activeTab.isHomeView();
+            restoreAddress();
             return true;
         }
-        if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT
-                && isInside(mx, my, this.newTabBtnX, this.newTabBtnY, 24.0F, 24.0F)) {
-            this.webManager.createNewTab(null, true);
-            this.addressInput.setText("");
-            this.addressInput.setFocused(true, false);
-            return true;
-        }
-
-        // 10. Left Sidebar: Bottom-Left '+' Add Bookmark
-        if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT
-                && isInside(mx, my, this.cardX, this.cardY + this.cardH - ADD_CELL_H, SIDEBAR_W, ADD_CELL_H)) {
-            openAddBookmarkModal();
-            return true;
-        }
-
-        // 11. Empty Area of Top Bar (or empty strip of Left Sidebar) -> Drag to Move Window!
-        if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT
-                && (isInside(mx, my, this.cardX + SIDEBAR_W, this.cardY, this.cardW - SIDEBAR_W, TOPBAR_H)
-                || isInside(mx, my, this.cardX, this.cardY + TOPBAR_H, SIDEBAR_W, this.cardH - TOPBAR_H - ADD_CELL_H))) {
+        if (left && (inside(mx, my, cardX + SIDEBAR_W, cardY, cardW - SIDEBAR_W, headerHeight())
+                || inside(mx, my, cardX, cardY + TOPBAR_H, SIDEBAR_W, cardH - TOPBAR_H))) {
             if (this.webManager.isMaximized()) {
                 // Un-maximize smoothly anchored under the cursor just like Windows titlebar drag!
                 float[] norm = computeNormalBounds();
@@ -2086,15 +1394,19 @@ public class JelloWebScreen extends Screen {
     @Override
     public void onClick2(int rawMouseX, int rawMouseY, int mouseButton) {
         super.onClick2(rawMouseX, rawMouseY, mouseButton);
-        if (com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.isSupported()) {
-            com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.getInstance().refocusParent();
-        }
-
         if (mouseButton == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             this.addressInput.handleMouseRelease();
-            this.modalTitleInput.handleMouseRelease();
-            this.modalUrlInput.handleMouseRelease();
-            this.cookieSearchInput.handleMouseRelease();
+            editor.release();
+            cookies.release();
+            if (rail.pressed()) {
+                int[] local = toUnscaledCardSpace(rawMouseX, rawMouseY);
+                if (!MC.isGameFocused()) rail.cancel();
+                else {
+                    BookmarkManager.BookmarkEntry item = rail.release(local[0], local[1]);
+                    if (item != null) navigate(item.url);
+                }
+                return;
+            }
             if (this.globePressActive) {
                 boolean wasLongPress = this.globeLongPressTriggered
                         || (System.currentTimeMillis() - this.globePressStartMs >= GLOBE_LONG_PRESS_MS);
@@ -2105,6 +1417,7 @@ public class JelloWebScreen extends Screen {
                         WebTab activeTab = this.webManager.getActiveTab();
                         if (activeTab != null) {
                             activeTab.showHomeView();
+                            focusAddress();
                             this.addressInput.setText("");
                             this.lastSyncedAddressUrl = "";
                         }
@@ -2166,46 +1479,29 @@ public class JelloWebScreen extends Screen {
     @Override
     public void voidEvent3(float scroll) {
         super.voidEvent3(scroll);
-        if (scroll == 0.0F || this.bookmarkModalOpen) {
+        if (scroll == 0 || rail.pressed() || editor.isOpen() || webContextMenuOpen) return;
+        if (cookies.isOpen()) {
+            cookies.scroll(scroll);
             return;
         }
-        if (this.cookieModalOpen) {
-            List<JelloWebManager.CookieSiteEntry> filtered = getFilteredCookieSites();
-            float listH = this.cookieModalH - 166.0F;
-            float maxScroll = Math.max(0.0F, filtered.size() * 40.0F - listH);
-            this.cookieScrollTarget = Math.max(0.0F, Math.min(maxScroll, this.cookieScrollTarget - scroll * 38.0F));
-            return;
-        }
-
         int[] localMouse = toUnscaledCardSpace(
                 Client.getInstance().guiManager.field41354[0],
                 Client.getInstance().guiManager.field41354[1]
         );
         int mx = localMouse[0];
         int my = localMouse[1];
-
-        // Scroll over Left Sidebar Bookmark Strip
-        float stripTop = this.cardY + TOPBAR_H + 1.0F;
-        float stripBottom = this.cardY + this.cardH - ADD_CELL_H - 1.0F;
-        if (isInside(mx, my, this.cardX, stripTop, SIDEBAR_W, Math.max(10.0F, stripBottom - stripTop))) {
-            float stripH = Math.max(10.0F, stripBottom - stripTop);
-            int count = this.webManager.getBookmarkManager().getBookmarks().size();
-            float maxScroll = Math.max(0.0F, count * BOOKMARK_SLOT_PITCH + 8.0F - stripH);
-            this.bookmarkScrollTarget = Math.max(0.0F, Math.min(maxScroll, this.bookmarkScrollTarget + scroll * 32.0F));
-            return;
-        }
-
+        if (rail.scroll(mx, my, scroll) || tabs.scroll(mx, my, scroll)) return;
         // Scroll (or Ctrl + Wheel Page Zoom!) over Live Browser Viewport
-        if (isInside(mx, my, this.vpX, this.vpY, this.vpW, this.vpH)) {
-            WebTab activeTab = this.webManager.getActiveTab();
-            LwjglCefBrowserOsr browser = (activeTab != null && !activeTab.isHomeView()) ? activeTab.getBrowser() : null;
-            if (browser != null) {
+        if (homeProgress == 0 && inside(mx, my, vpX, vpY, vpW, vpH)) {
+            WebTab activeTab = webManager.getActiveTab();
+            LwjglCefBrowserOsr browser = activeTab.getBrowser();
+            if (!activeTab.isHomeView()) {
                 long winHandle = MC.getMainWindow().getHandle();
                 boolean ctrlHeld = GLFW.glfwGetKey(winHandle, GLFW.GLFW_KEY_LEFT_CONTROL) == GLFW.GLFW_PRESS
                         || GLFW.glfwGetKey(winHandle, GLFW.GLFW_KEY_RIGHT_CONTROL) == GLFW.GLFW_PRESS;
                 if (ctrlHeld) {
                     applyTabZoomDelta(activeTab, scroll > 0.0F ? 0.5 : -0.5);
-                } else {
+                } else if (browser != null) {
                     int bx = clampInt(Math.round(mx - this.vpX), 0, Math.max(1, Math.round(this.vpW) - 1));
                     int by = clampInt(Math.round(my - this.vpY), 0, Math.max(1, Math.round(this.vpH) - 1));
                     int mods = GlfwToAwtKeyMapper.pollGlfwModifiers(winHandle, this.heldMouseButtonsMask);
@@ -2264,20 +1560,22 @@ public class JelloWebScreen extends Screen {
     public void keyPressed(int keyCode) {
         long windowHandle = MC.getMainWindow().getHandle();
 
-        // 0. Cookie Cleaner Modal Focus
-        if (this.cookieModalOpen) {
-            if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
-                closeCookieCleanerModal();
-                return;
-            }
-            if (this.cookieSearchInput.isFocused()) {
-                this.cookieSearchInput.handleKeyPressed(keyCode, windowHandle);
-                this.cookieScrollTarget = 0.0F;
-                this.cookieScrollOffset = 0.0F;
-            }
+        if (rail.pressed()) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) rail.cancel();
             return;
         }
-
+        if (cookies.isOpen()) {
+            cookies.key(keyCode, windowHandle);
+            return;
+        }
+        if (editor.isOpen()) {
+            editor.key(keyCode, windowHandle);
+            return;
+        }
+        if (webContextMenuOpen) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) webContextMenuOpen = false;
+            return;
+        }
         // 0b. Cloud Gaming 3D Pointer Lock Mode (Yun Genshin / Yun Wuthering Waves / NetEase Cloud Game):
         // Forward ALL game keys (WASD, 1-4 character swap, Left/Right Ctrl, Left/Right Alt, Tab, R, E, Q, Space, Shift, F1-F12) straight to webpage!
         if (this.webPointerLocked) {
@@ -2312,33 +1610,6 @@ public class JelloWebScreen extends Screen {
             }
         }
 
-        // 1. Add / Edit Bookmark Modal Focus
-        if (this.bookmarkModalOpen) {
-            if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
-                closeBookmarkModal();
-                return;
-            }
-            if (keyCode == GLFW.GLFW_KEY_TAB) {
-                if (this.modalTitleInput.isFocused()) {
-                    this.modalTitleInput.setFocused(false, false);
-                    this.modalUrlInput.setFocused(true, true);
-                } else {
-                    this.modalUrlInput.setFocused(false, false);
-                    this.modalTitleInput.setFocused(true, true);
-                }
-                return;
-            }
-            if (this.modalTitleInput.isFocused() && this.modalTitleInput.handleKeyPressed(keyCode, windowHandle)) {
-                submitBookmarkModal();
-                return;
-            }
-            if (this.modalUrlInput.isFocused() && this.modalUrlInput.handleKeyPressed(keyCode, windowHandle)) {
-                submitBookmarkModal();
-                return;
-            }
-            return;
-        }
-
         // Global Ctrl / Alt shortcuts (Edge parity: Ctrl+L, Ctrl+T, Ctrl+Shift+T, Ctrl+W, Ctrl+R, Ctrl+D, Ctrl+Tab, Alt+Left/Right, Zoom)
         boolean ctrl = (GLFW.glfwGetKey(windowHandle, GLFW.GLFW_KEY_LEFT_CONTROL) == GLFW.GLFW_PRESS
                 || GLFW.glfwGetKey(windowHandle, GLFW.GLFW_KEY_RIGHT_CONTROL) == GLFW.GLFW_PRESS);
@@ -2346,11 +1617,6 @@ public class JelloWebScreen extends Screen {
                 || GLFW.glfwGetKey(windowHandle, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS);
         boolean alt = (GLFW.glfwGetKey(windowHandle, GLFW.GLFW_KEY_LEFT_ALT) == GLFW.GLFW_PRESS
                 || GLFW.glfwGetKey(windowHandle, GLFW.GLFW_KEY_RIGHT_ALT) == GLFW.GLFW_PRESS);
-
-        if (this.webContextMenuOpen && keyCode == GLFW.GLFW_KEY_ESCAPE) {
-            this.webContextMenuOpen = false;
-            return;
-        }
 
         WebTab currentActive = this.webManager.getActiveTab();
         boolean isCloudGamingTab = isCloudGamingActiveTab(currentActive);
@@ -2369,45 +1635,19 @@ public class JelloWebScreen extends Screen {
             }
         }
 
-        if (ctrl && (!isCloudGamingTab || this.addressInput.isFocused())) {
-            if (keyCode == GLFW.GLFW_KEY_L) {
-                this.webContextMenuOpen = false;
-                this.browserViewportFocused = false;
-                this.addressInput.setFocused(true, true);
-                return;
-            }
-            if (keyCode == GLFW.GLFW_KEY_T) {
-                this.webContextMenuOpen = false;
-                if (shift) {
-                    if (this.webManager.reopenLastClosedTab()) {
-                        this.browserViewportFocused = true;
-                        return;
-                    }
+        if (ctrl && (!isCloudGamingTab || addressInput.isFocused() || keyCode == GLFW.GLFW_KEY_L)) {
+            switch (keyCode) {
+                case GLFW.GLFW_KEY_L -> { focusAddress(); return; }
+                case GLFW.GLFW_KEY_T -> { openTab(shift); return; }
+                case GLFW.GLFW_KEY_W -> {
+                    webManager.closeTab(webManager.getActiveTabIndex(), true);
+                    restoreAddress();
+                    browserViewportFocused = !webManager.getActiveTab().isHomeView();
+                    return;
                 }
-                this.webManager.createNewTab(null, true);
-                this.browserViewportFocused = false;
-                this.addressInput.setText("");
-                this.addressInput.setFocused(true, false);
-                return;
-            }
-            if (keyCode == GLFW.GLFW_KEY_W) {
-                this.webContextMenuOpen = false;
-                this.webManager.closeTab(this.webManager.getActiveTabIndex(), true);
-                return;
-            }
-            if (keyCode == GLFW.GLFW_KEY_D) {
-                this.webContextMenuOpen = false;
-                openAddBookmarkModal();
-                return;
-            }
-            if (keyCode == GLFW.GLFW_KEY_TAB) {
-                List<WebTab> allTabs = this.webManager.getTabs();
-                if (allTabs.size() > 1) {
-                    int cur = this.webManager.getActiveTabIndex();
-                    int next = shift ? ((cur - 1 + allTabs.size()) % allTabs.size()) : ((cur + 1) % allTabs.size());
-                    this.webManager.setActiveTabIndex(next);
-                }
-                return;
+                case GLFW.GLFW_KEY_D -> { openAddBookmarkModal(); return; }
+                case GLFW.GLFW_KEY_TAB -> { cycleTab(shift); return; }
+                case GLFW.GLFW_KEY_Z -> { if (!addressInput.isFocused() && rail.undo()) return; }
             }
             WebTab activeForCtrl = this.webManager.getActiveTab();
             if (activeForCtrl != null && !activeForCtrl.isHomeView() && !this.addressInput.isFocused()) {
@@ -2420,7 +1660,7 @@ public class JelloWebScreen extends Screen {
                             b.reload();
                         }
                     } else {
-                        com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.getInstance().reload();
+                        WebView2Host.getInstance().reload();
                     }
                     return;
                 }
@@ -2439,22 +1679,13 @@ public class JelloWebScreen extends Screen {
             }
         }
 
-        // 2. Address Bar Focus
-        if (this.addressInput.isFocused()) {
+        if (addressInput.isFocused()) {
             if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
-                this.addressInput.setFocused(false, false);
-                return;
-            }
-            if (this.addressInput.handleKeyPressed(keyCode, windowHandle)) {
-                String typed = this.addressInput.getText().trim();
-                this.addressInput.setFocused(false, false);
-                WebTab active = this.webManager.getActiveTab();
-                if (active != null && !typed.isEmpty()) {
-                    active.navigate(typed, this.webManager);
-                    this.addressInput.setText(active.getEffectiveUrl());
-                    this.lastSyncedAddressUrl = active.getEffectiveUrl();
-                    this.browserViewportFocused = true;
-                }
+                restoreAddress();
+                browserViewportFocused = !currentActive.isHomeView();
+                if (browserViewportFocused && currentActive.getBrowser() != null) currentActive.getBrowser().setFocus(true);
+            } else if (addressInput.handleKeyPressed(keyCode, windowHandle)) {
+                navigate(addressInput.getText().trim());
             }
             return;
         }
@@ -2502,7 +1733,7 @@ public class JelloWebScreen extends Screen {
     @Override
     public void modifierPressed(int keyReleasedCode) {
         super.modifierPressed(keyReleasedCode);
-        if (this.cookieModalOpen || this.bookmarkModalOpen || this.addressInput.isFocused()) {
+        if (overlayOpen() || rail.pressed() || addressInput.isFocused()) {
             return;
         }
         WebTab active = this.webManager.getActiveTab();
@@ -2526,33 +1757,22 @@ public class JelloWebScreen extends Screen {
     public void charTyped(char chr) {
         long windowHandle = MC.getMainWindow().getHandle();
 
-        if (this.cookieModalOpen) {
-            if (this.cookieSearchInput.isFocused()) {
-                this.cookieSearchInput.handleCharTyped(chr, windowHandle);
-                this.cookieScrollTarget = 0.0F;
-                this.cookieScrollOffset = 0.0F;
-            }
+        if (cookies.isOpen()) {
+            cookies.typed(chr, windowHandle);
             return;
         }
-
-        // While 3D cloud-game pointer lock or cloud gaming canvas is active, suppress ASCII printable char events
-        // so games never treat WASD/1-4/E/Q/R as chat text, while still allowing CJK IME characters if user opens chat!
-        WebTab active = this.webManager.getActiveTab();
-        if (this.webPointerLocked || (isCloudGamingActiveTab(active) && chr < 128)) {
+        if (editor.isOpen()) {
+            editor.typed(chr, windowHandle);
             return;
         }
-
-        if (this.bookmarkModalOpen) {
-            if (this.modalTitleInput.isFocused()) {
-                this.modalTitleInput.handleCharTyped(chr, windowHandle);
-            } else if (this.modalUrlInput.isFocused()) {
-                this.modalUrlInput.handleCharTyped(chr, windowHandle);
-            }
-            return;
-        }
-
+        if (webContextMenuOpen || rail.pressed()) return;
         if (this.addressInput.isFocused()) {
             this.addressInput.handleCharTyped(chr, windowHandle);
+            return;
+        }
+
+        WebTab active = this.webManager.getActiveTab();
+        if (this.webPointerLocked || (isCloudGamingActiveTab(active) && chr < 128)) {
             return;
         }
 
@@ -2664,29 +1884,28 @@ public class JelloWebScreen extends Screen {
             this.webContextMenuOpen = false;
             return;
         }
-        boolean dark = isDark();
-        int bg = dark ? 0xF51F2430 : 0xFAFFFFFF;
-        int border = dark ? 0xFF363E52 : 0xFFD9DEE8;
-        RenderUtil.drawRoundedRect(this.ctxMenuX + 3.0F, this.ctxMenuY + 4.0F, this.ctxMenuW - 6.0F, this.ctxMenuH - 6.0F, 14.0F, dark ? 0.65F : 0.42F);
+        int bg = style.popup;
+        int border = style.line;
+        RenderUtil.drawRoundedRect(this.ctxMenuX + 3.0F, this.ctxMenuY + 4.0F, this.ctxMenuW - 6.0F, this.ctxMenuH - 6.0F, 14.0F, isDark() ? 0.65F : 0.42F);
         WebTextureShader.drawRoundedRectBorder(this.ctxMenuX, this.ctxMenuY, this.ctxMenuW, this.ctxMenuH, 10.0F, bg, border, 1.0F);
 
         float curY = this.ctxMenuY + 5.0F;
         for (ContextMenuItem item : this.ctxMenuItems) {
             if (item.separatorBefore) {
-                RenderUtil.drawRect2(this.ctxMenuX + 8.0F, curY + 3.0F, this.ctxMenuW - 16.0F, 1.0F, colDivider());
+                RenderUtil.drawRect2(this.ctxMenuX + 8.0F, curY + 3.0F, this.ctxMenuW - 16.0F, 1.0F, style.line);
                 curY += 7.0F;
             }
             boolean hover = isInside(mx, my, this.ctxMenuX + 4.0F, curY, this.ctxMenuW - 8.0F, 26.0F);
             if (hover) {
                 WebTextureShader.drawRoundedRect(this.ctxMenuX + 5.0F, curY + 1.0F, this.ctxMenuW - 10.0F, 24.0F, 6.0F,
-                        dark ? 0xFF2B3448 : 0xFFEFF4FF);
+                        RenderUtil2.applyAlpha(style.ink, 0.06F));
             }
             SkijaFontRenderer.drawHarmonyText(
                     item.label,
                     this.ctxMenuX + 13.0F,
                     curY + 6.5F,
                     12.0F,
-                    hover ? colAccent() : colInkPrimary(),
+                    hover ? WebStyle.SELECTED : style.ink,
                     SkijaFontRenderer.FontWeight.REGULAR,
                     renderScale
             );
@@ -2697,7 +1916,7 @@ public class JelloWebScreen extends Screen {
                         this.ctxMenuX + this.ctxMenuW - 13.0F - sw,
                         curY + 7.0F,
                         11.0F,
-                        colInkMuted(),
+                        style.secondary,
                         SkijaFontRenderer.FontWeight.REGULAR,
                         renderScale
                 );
@@ -2723,536 +1942,27 @@ public class JelloWebScreen extends Screen {
         }
         this.webContextMenuOpen = false;
     }
-
-    // =========================================================================
-    // Selective Per-Website Cookie Cleaner Modal (Long-Press Top-Left Globe)
-    // =========================================================================
-
-    private void openCookieCleanerModal() {
-        this.webContextMenuOpen = false;
-        this.bookmarkModalOpen = false;
-        this.addressInput.setFocused(false, false);
-        this.browserViewportFocused = false;
-        this.cookieModalOpen = true;
-        this.cookieScrollOffset = 0.0F;
-        this.cookieScrollTarget = 0.0F;
-        this.cookieSearchInput.setText("");
-        this.cookieSearchInput.setFocused(false, false);
-        this.selectedCookieDomains.clear();
-        refreshCookieSites();
-    }
-
-    private void closeCookieCleanerModal() {
-        this.cookieModalOpen = false;
-        this.cookieSearchInput.setFocused(false, false);
-        this.selectedCookieDomains.clear();
-    }
-
-    private void refreshCookieSites() {
-        this.cookieScanLoading = true;
-        this.webManager.scanCookieSitesAsync(sites -> {
-            com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.log(
-                    "cookie modal refresh sites=" + (sites == null ? -1 : sites.size()));
-            this.cookieSites = sites != null ? sites : Collections.emptyList();
-            Set<String> valid = new LinkedHashSet<>();
-            for (JelloWebManager.CookieSiteEntry e : this.cookieSites) {
-                valid.add(e.siteDomain);
-            }
-            synchronized (this.selectedCookieDomains) {
-                this.selectedCookieDomains.retainAll(valid);
-            }
-            this.cookieScanLoading = false;
-        });
-    }
-
-    private List<JelloWebManager.CookieSiteEntry> getFilteredCookieSites() {
-        List<JelloWebManager.CookieSiteEntry> all = this.cookieSites;
-        String q = this.cookieSearchInput.getText().trim().toLowerCase(Locale.ROOT);
-        if (q.isEmpty()) {
-            return all;
-        }
-        List<JelloWebManager.CookieSiteEntry> out = new ArrayList<>();
-        for (JelloWebManager.CookieSiteEntry e : all) {
-            if (e.siteDomain.toLowerCase(Locale.ROOT).contains(q)
-                    || e.sampleNames.toLowerCase(Locale.ROOT).contains(q)) {
-                out.add(e);
-            }
-        }
-        return out;
-    }
-
-    private void drawCookieCleanerModal(float renderScale, int mx, int my) {
-        boolean dark = isDark();
-
-        // Dimmed rounded overlay across the card
-        WebTextureShader.drawRoundedRect4(
-                this.cardX, this.cardY, this.cardW, this.cardH,
-                WINDOW_RADIUS, WINDOW_RADIUS, WINDOW_RADIUS, WINDOW_RADIUS,
-                dark ? 0x720B0D13 : 0x50181D26
-        );
-
-        int surface = dark ? 0xFF1E222D : 0xFFFFFFFF;
-        int border = dark ? 0xFF343B4E : COL_DIVIDER_LIGHT;
-        int inputBg = dark ? 0xFF141720 : 0xFFF8FAFC;
-        int inputBorder = dark ? 0xFF32384A : 0xFFD8DCE6;
-
-        float x = this.cookieModalX;
-        float y = this.cookieModalY;
-        float w = this.cookieModalW;
-        float h = this.cookieModalH;
-
-        RenderUtil.drawRoundedRect(x + 4.0F, y + 6.0F, w - 8.0F, h - 8.0F, 18.0F, dark ? 0.76F : 0.58F);
-        WebTextureShader.drawRoundedRectBorder(x, y, w, h, 14.0F, surface, border, 1.0F);
-
-        // Header title + count badge + quick action pills (Select All / None / Refresh)
-        SkijaFontRenderer.drawHarmonyText(
-                "Website Cookies",
-                x + 20.0F,
-                y + 17.0F,
-                16.0F,
-                colInkPrimary(),
-                SkijaFontRenderer.FontWeight.MEDIUM,
-                renderScale
-        );
-
-        List<JelloWebManager.CookieSiteEntry> filtered = getFilteredCookieSites();
-        int totalCookies = 0;
-        for (JelloWebManager.CookieSiteEntry e : this.cookieSites) {
-            totalCookies += e.cookieCount;
-        }
-        String subSummary = this.cookieSites.size() + " sites · " + totalCookies + " cookies";
-        SkijaFontRenderer.drawHarmonyText(
-                subSummary,
-                x + 20.0F,
-                y + 37.5F,
-                11.5F,
-                colInkMuted(),
-                SkijaFontRenderer.FontWeight.REGULAR,
-                renderScale
-        );
-
-        // Top-right mini action buttons: [Select All] [Clear] [↻]
-        float actY = y + 18.0F;
-        float refreshX = x + w - 20.0F - 56.0F;
-        float clearSelX = refreshX - 6.0F - 52.0F;
-        float selAllX = clearSelX - 6.0F - 68.0F;
-
-        drawMiniActionChip("Select All", selAllX, actY, 68.0F, 24.0F, mx, my, dark, renderScale);
-        drawMiniActionChip("None", clearSelX, actY, 52.0F, 24.0F, mx, my, dark, renderScale);
-        drawMiniActionChip("Refresh", refreshX, actY, 56.0F, 24.0F, mx, my, dark, renderScale);
-
-        // Search filter input box
-        float searchX = x + 20.0F;
-        float searchY = y + 58.0F;
-        float searchW = w - 40.0F;
-        WebTextureShader.drawRoundedRectBorder(
-                searchX, searchY, searchW, 30.0F, 8.0F,
-                inputBg,
-                this.cookieSearchInput.isFocused() ? 0xFF58A6FF : inputBorder,
-                this.cookieSearchInput.isFocused() ? 1.5F : 1.0F
-        );
-        this.cookieSearchInput.drawContent(searchX, searchY, searchW, 30.0F, 10.0F, 10.0F, 12.0F, colInkPrimary(), colInkMuted(), renderScale);
-
-        // Scrollable Website List Box
-        float listX = x + 20.0F;
-        float listY = y + 98.0F;
-        float listW = w - 40.0F;
-        float listH = h - 158.0F;
-        WebTextureShader.drawRoundedRectBorder(
-                listX, listY, listW, listH, 10.0F,
-                dark ? 0xFF151821 : 0xFFF7F9FC,
-                border, 1.0F
-        );
-
-        float rowH = 40.0F;
-        float maxScroll = Math.max(0.0F, filtered.size() * rowH - listH);
-        this.cookieScrollTarget = Math.max(0.0F, Math.min(this.cookieScrollTarget, maxScroll));
-        this.cookieScrollOffset = Math.max(0.0F, Math.min(this.cookieScrollOffset, maxScroll));
-
-        RenderUtil.startScissor(listX + 1.0F, listY + 1.0F, listW - 2.0F, listH - 2.0F);
-        try {
-            if (this.cookieScanLoading) {
-                String loadingTxt = "Scanning Chromium cookie store...";
-                float lw = SkijaFontRenderer.getHarmonyTextWidth(loadingTxt, 12.5F, SkijaFontRenderer.FontWeight.REGULAR);
-                SkijaFontRenderer.drawHarmonyText(loadingTxt, listX + (listW - lw) * 0.5F, listY + listH * 0.5F - 7.0F,
-                        12.5F, colInkMuted(), SkijaFontRenderer.FontWeight.REGULAR, renderScale);
-            } else if (filtered.isEmpty()) {
-                String emptyTxt = this.cookieSites.isEmpty() ? "No cookies stored yet" : "No matching websites";
-                float ew = SkijaFontRenderer.getHarmonyTextWidth(emptyTxt, 12.5F, SkijaFontRenderer.FontWeight.REGULAR);
-                SkijaFontRenderer.drawHarmonyText(emptyTxt, listX + (listW - ew) * 0.5F, listY + listH * 0.5F - 7.0F,
-                        12.5F, colInkMuted(), SkijaFontRenderer.FontWeight.REGULAR, renderScale);
-            } else {
-                for (int i = 0; i < filtered.size(); i++) {
-                    JelloWebManager.CookieSiteEntry site = filtered.get(i);
-                    float ry = listY + i * rowH - this.cookieScrollOffset;
-                    if (ry + rowH < listY || ry > listY + listH) {
-                        continue;
-                    }
-
-                    boolean checked;
-                    synchronized (this.selectedCookieDomains) {
-                        checked = this.selectedCookieDomains.contains(site.siteDomain);
-                    }
-                    boolean rowHover = my >= listY && my <= listY + listH
-                            && isInside(mx, my, listX + 2.0F, ry + 1.0F, listW - 8.0F, rowH - 2.0F);
-
-                    if (checked || rowHover) {
-                        int rowFill = checked
-                                ? (dark ? 0x283B82F6 : 0x1A3B82F6)
-                                : (dark ? 0x16FFFFFF : 0x0E1E293B);
-                        WebTextureShader.drawRoundedRect(listX + 4.0F, ry + 2.0F, listW - 10.0F, rowH - 4.0F, 7.0F, rowFill);
-                    }
-
-                    // Checkbox (16×16px)
-                    float cbX = listX + 12.0F;
-                    float cbY = ry + (rowH - 16.0F) * 0.5F;
-                    if (checked) {
-                        WebTextureShader.drawRoundedRect(cbX, cbY, 16.0F, 16.0F, 4.5F, colAccent());
-                        // Crisp checkmark tick
-                        SkijaFontRenderer.drawHarmonyText("✓", cbX + 3.2F, cbY + 1.2F, 12.0F, 0xFFFFFFFF, SkijaFontRenderer.FontWeight.MEDIUM, renderScale);
-                    } else {
-                        WebTextureShader.drawRoundedRectBorder(
-                                cbX, cbY, 16.0F, 16.0F, 4.5F,
-                                dark ? 0xFF1F2432 : 0xFFFFFFFF,
-                                rowHover ? colAccent() : (dark ? 0xFF434C63 : 0xFFCBD5E1),
-                                1.2F
-                        );
-                    }
-
-                    // Cookie count badge on right
-                    String countTxt = site.cookieCount + (site.cookieCount == 1 ? " cookie" : " cookies");
-                    float countW = SkijaFontRenderer.getHarmonyTextWidth(countTxt, 11.0F, SkijaFontRenderer.FontWeight.MEDIUM) + 14.0F;
-                    float badgeX = listX + listW - countW - 12.0F;
-                    float badgeY = ry + (rowH - 20.0F) * 0.5F;
-                    WebTextureShader.drawRoundedRect(
-                            badgeX, badgeY, countW, 20.0F, 10.0F,
-                            dark ? 0xFF252B3B : 0xFFE8EDF5
-                    );
-                    SkijaFontRenderer.drawHarmonyText(
-                            countTxt,
-                            badgeX + 7.0F,
-                            badgeY + 4.0F,
-                            11.0F,
-                            checked ? colAccent() : colInkSecondary(),
-                            SkijaFontRenderer.FontWeight.MEDIUM,
-                            renderScale
-                    );
-
-                    // Website domain + sample cookie names
-                    float textLeft = cbX + 26.0F;
-                    float maxTextW = Math.max(60.0F, badgeX - 10.0F - textLeft);
-                    String domainStr = truncateToWidth(site.siteDomain, 12.5F, maxTextW);
-                    SkijaFontRenderer.drawHarmonyText(
-                            domainStr,
-                            textLeft,
-                            ry + 6.0F,
-                            12.5F,
-                            colInkPrimary(),
-                            SkijaFontRenderer.FontWeight.MEDIUM,
-                            renderScale
-                    );
-                    String keysStr = truncateToWidth(site.sampleNames.isEmpty() ? "Session / Auth Cookies" : site.sampleNames, 10.5F, maxTextW);
-                    SkijaFontRenderer.drawHarmonyText(
-                            keysStr,
-                            textLeft,
-                            ry + 22.5F,
-                            10.5F,
-                            colInkMuted(),
-                            SkijaFontRenderer.FontWeight.REGULAR,
-                            renderScale
-                    );
-                }
-
-                if (maxScroll > 0.5F) {
-                    float trackH = listH - 10.0F;
-                    float totalH = filtered.size() * rowH;
-                    float thumbH = Math.max(22.0F, trackH * (listH / totalH));
-                    float thumbY = listY + 5.0F + (this.cookieScrollOffset / maxScroll) * (trackH - thumbH);
-                    WebTextureShader.drawRoundedRect(listX + listW - 5.5F, thumbY, 3.0F, thumbH, 1.5F, 0x778C95A6);
-                }
-            }
-        } finally {
-            RenderUtil.restoreScissor();
-        }
-
-        // Footer: Selected count + [Close] & [Delete Selected (N)]
-        float btnY = y + h - 44.0F;
-        int selectedCount;
-        synchronized (this.selectedCookieDomains) {
-            selectedCount = this.selectedCookieDomains.size();
-        }
-
-        String selHint = selectedCount > 0 ? (selectedCount + " site(s) selected") : "Select websites above to clear";
-        SkijaFontRenderer.drawHarmonyText(selHint, x + 20.0F, btnY + 8.5F, 12.0F,
-                selectedCount > 0 ? colAccent() : colInkMuted(), SkijaFontRenderer.FontWeight.REGULAR, renderScale);
-
-        String delLabel = selectedCount > 0 ? ("Delete Selected (" + selectedCount + ")") : "Delete Selected";
-        float delBtnW = Math.max(128.0F, SkijaFontRenderer.getHarmonyTextWidth(delLabel, 12.5F, SkijaFontRenderer.FontWeight.MEDIUM) + 26.0F);
-        float delBtnX = x + w - 20.0F - delBtnW;
-        float closeBtnW = 74.0F;
-        float closeBtnX = delBtnX - 8.0F - closeBtnW;
-
-        boolean closeHover = isInside(mx, my, closeBtnX, btnY, closeBtnW, 30.0F);
-        int closeBg = dark ? (closeHover ? 0xFF323848 : 0xFF282D3B) : (closeHover ? 0xFFE4E7EE : 0xFFF1F3F7);
-        WebTextureShader.drawRoundedRect(closeBtnX, btnY, closeBtnW, 30.0F, 8.0F, closeBg);
-        float closeLw = SkijaFontRenderer.getHarmonyTextWidth("Close", 12.5F, SkijaFontRenderer.FontWeight.REGULAR);
-        SkijaFontRenderer.drawHarmonyText("Close", closeBtnX + (closeBtnW - closeLw) * 0.5F, btnY + 8.0F, 12.5F,
-                colInkSecondary(), SkijaFontRenderer.FontWeight.REGULAR, renderScale);
-
-        boolean canDelete = selectedCount > 0 && !this.cookieScanLoading;
-        boolean delHover = canDelete && isInside(mx, my, delBtnX, btnY, delBtnW, 30.0F);
-        int delBg = canDelete
-                ? (delHover ? COL_DANGER_RED_HOVER : COL_DANGER_RED)
-                : (dark ? 0xFF35242A : 0xFFF3D4D6);
-        WebTextureShader.drawRoundedRect(delBtnX, btnY, delBtnW, 30.0F, 8.0F, delBg);
-        float delLw = SkijaFontRenderer.getHarmonyTextWidth(delLabel, 12.5F, SkijaFontRenderer.FontWeight.MEDIUM);
-        SkijaFontRenderer.drawHarmonyText(delLabel, delBtnX + (delBtnW - delLw) * 0.5F, btnY + 8.0F, 12.5F,
-                canDelete ? 0xFFFFFFFF : (dark ? 0x88FFFFFF : 0x99994448),
-                SkijaFontRenderer.FontWeight.MEDIUM, renderScale);
-    }
-
-    private void drawMiniActionChip(String label, float x, float y, float w, float h, int mx, int my, boolean dark, float renderScale) {
-        boolean hover = isInside(mx, my, x, y, w, h);
-        int bg = dark ? (hover ? 0xFF2D364B : 0xFF252A38) : (hover ? 0xFFE8F0FE : 0xFFF1F3F7);
-        int bdr = dark ? (hover ? 0xFF60A5FA : 0xFF363D50) : (hover ? 0xFF93C5FD : 0xFFE2E6EE);
-        WebTextureShader.drawRoundedRectBorder(x, y, w, h, 7.0F, bg, bdr, 1.0F);
-        float tw = SkijaFontRenderer.getHarmonyTextWidth(label, 11.5F, SkijaFontRenderer.FontWeight.REGULAR);
-        SkijaFontRenderer.drawHarmonyText(label, x + (w - tw) * 0.5F, y + 5.5F, 11.5F,
-                hover ? colAccent() : colInkSecondary(), SkijaFontRenderer.FontWeight.REGULAR, renderScale);
-    }
-
-    private void handleCookieModalClick(int mx, int my, int mouseButton) {
-        if (mouseButton != GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-            return;
-        }
-        float x = this.cookieModalX;
-        float y = this.cookieModalY;
-        float w = this.cookieModalW;
-        float h = this.cookieModalH;
-
-        if (!isInside(mx, my, x, y, w, h)) {
-            closeCookieCleanerModal();
-            return;
-        }
-
-        // Search input focus
-        float searchX = x + 20.0F;
-        float searchY = y + 58.0F;
-        float searchW = w - 40.0F;
-        if (isInside(mx, my, searchX, searchY, searchW, 30.0F)) {
-            this.cookieSearchInput.handleMouseClick(searchX, searchY, searchW, 30.0F, mx, my, 10.0F, 12.0F);
-            return;
-        } else {
-            this.cookieSearchInput.setFocused(false, false);
-        }
-
-        // Top-right mini action chips: [Select All] [None] [Refresh]
-        float actY = y + 18.0F;
-        float refreshX = x + w - 20.0F - 56.0F;
-        float clearSelX = refreshX - 6.0F - 52.0F;
-        float selAllX = clearSelX - 6.0F - 68.0F;
-
-        List<JelloWebManager.CookieSiteEntry> filtered = getFilteredCookieSites();
-        if (isInside(mx, my, selAllX, actY, 68.0F, 24.0F)) {
-            synchronized (this.selectedCookieDomains) {
-                for (JelloWebManager.CookieSiteEntry e : filtered) {
-                    this.selectedCookieDomains.add(e.siteDomain);
-                }
-            }
-            return;
-        }
-        if (isInside(mx, my, clearSelX, actY, 52.0F, 24.0F)) {
-            synchronized (this.selectedCookieDomains) {
-                this.selectedCookieDomains.clear();
-            }
-            return;
-        }
-        if (isInside(mx, my, refreshX, actY, 56.0F, 24.0F)) {
-            refreshCookieSites();
-            return;
-        }
-
-        // Website list row toggle
-        float listX = x + 20.0F;
-        float listY = y + 98.0F;
-        float listW = w - 40.0F;
-        float listH = h - 158.0F;
-        if (isInside(mx, my, listX, listY, listW, listH) && !this.cookieScanLoading) {
-            int idx = (int) Math.floor((my - listY + this.cookieScrollOffset) / 40.0F);
-            if (idx >= 0 && idx < filtered.size()) {
-                String domain = filtered.get(idx).siteDomain;
-                synchronized (this.selectedCookieDomains) {
-                    if (!this.selectedCookieDomains.remove(domain)) {
-                        this.selectedCookieDomains.add(domain);
-                    }
-                }
-            }
-            return;
-        }
-
-        // Footer buttons: [Close] & [Delete Selected (N)]
-        float btnY = y + h - 44.0F;
-        int selectedCount;
-        Set<String> toDelete;
-        synchronized (this.selectedCookieDomains) {
-            selectedCount = this.selectedCookieDomains.size();
-            toDelete = new LinkedHashSet<>(this.selectedCookieDomains);
-        }
-        String delLabel = selectedCount > 0 ? ("Delete Selected (" + selectedCount + ")") : "Delete Selected";
-        float delBtnW = Math.max(128.0F, SkijaFontRenderer.getHarmonyTextWidth(delLabel, 12.5F, SkijaFontRenderer.FontWeight.MEDIUM) + 26.0F);
-        float delBtnX = x + w - 20.0F - delBtnW;
-        float closeBtnW = 74.0F;
-        float closeBtnX = delBtnX - 8.0F - closeBtnW;
-
-        if (isInside(mx, my, closeBtnX, btnY, closeBtnW, 30.0F)) {
-            closeCookieCleanerModal();
-            return;
-        }
-        if (selectedCount > 0 && !this.cookieScanLoading && isInside(mx, my, delBtnX, btnY, delBtnW, 30.0F)) {
-            this.cookieScanLoading = true;
-            this.webManager.deleteCookiesForSites(toDelete, () -> {
-                synchronized (this.selectedCookieDomains) {
-                    this.selectedCookieDomains.clear();
-                }
-                refreshCookieSites();
-            });
-        }
-    }
-
-    // =========================================================================
-    // Modal & Lifecycle Helpers
-    // =========================================================================
-
-    private void openAddBookmarkModal() {
-        this.addressInput.setFocused(false, false);
-        this.browserViewportFocused = false;
-        this.editingBookmarkIndex = -1;
-        WebTab active = this.webManager.getActiveTab();
-        if (active != null && !active.isHomeView() && !active.getEffectiveUrl().isEmpty()) {
-            this.modalTitleInput.setText(active.getDisplayTitle());
-            this.modalUrlInput.setText(active.getEffectiveUrl());
-            this.modalTitleInput.setFocused(true, true);
-            this.modalUrlInput.setFocused(false, false);
-        } else {
-            this.modalTitleInput.setText("");
-            this.modalUrlInput.setText("");
-            this.modalUrlInput.setFocused(true, false);
-            this.modalTitleInput.setFocused(false, false);
-        }
-        this.bookmarkModalOpen = true;
-    }
-
-    private void openEditBookmarkModal(int index, BookmarkManager.BookmarkEntry entry) {
-        if (entry == null) {
-            return;
-        }
-        this.addressInput.setFocused(false, false);
-        this.browserViewportFocused = false;
-        this.editingBookmarkIndex = index;
-        this.modalTitleInput.setText(entry.title);
-        this.modalUrlInput.setText(entry.url);
-        this.modalTitleInput.setFocused(true, true);
-        this.modalUrlInput.setFocused(false, false);
-        this.bookmarkModalOpen = true;
-    }
-
-    private void closeBookmarkModal() {
-        this.bookmarkModalOpen = false;
-        this.editingBookmarkIndex = -1;
-        this.modalTitleInput.setFocused(false, false);
-        this.modalUrlInput.setFocused(false, false);
-    }
-
-    private void submitBookmarkModal() {
-        String rawUrl = this.modalUrlInput.getText().trim();
-        if (rawUrl.isEmpty()) {
-            return;
-        }
-        String rawTitle = this.modalTitleInput.getText().trim();
-        if (this.editingBookmarkIndex >= 0) {
-            this.webManager.getBookmarkManager().updateBookmark(this.editingBookmarkIndex, rawTitle, rawUrl);
-        } else {
-            this.webManager.getBookmarkManager().addBookmark(rawTitle, rawUrl);
-        }
-        closeBookmarkModal();
-    }
-
-    private void handleModalClick(int mx, int my, int mouseButton) {
-        if (mouseButton != GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-            return;
-        }
-        if (!isInside(mx, my, this.modalX, this.modalY, this.modalW, this.modalH)) {
-            closeBookmarkModal();
-            return;
-        }
-
-        float fieldX = this.modalX + 20.0F;
-        float fieldW = this.modalW - 40.0F;
-        float titleBoxY = this.modalY + 62.0F;
-        float urlBoxY = this.modalY + 114.0F;
-
-        if (isInside(mx, my, fieldX, titleBoxY, fieldW, 32.0F)) {
-            this.modalUrlInput.setFocused(false, false);
-            this.modalTitleInput.handleMouseClick(fieldX, titleBoxY, fieldW, 32.0F, mx, my, 10.0F, 12.5F);
-            return;
-        }
-        if (isInside(mx, my, fieldX, urlBoxY, fieldW, 32.0F)) {
-            this.modalTitleInput.setFocused(false, false);
-            this.modalUrlInput.handleMouseClick(fieldX, urlBoxY, fieldW, 32.0F, mx, my, 10.0F, 12.5F);
-            return;
-        }
-
-        float chipX = fieldX;
-        float chipY = this.modalY + 156.0F;
-        for (BookmarkManager.PresetSite preset : BookmarkManager.QUICK_PRESETS) {
-            float cw = SkijaFontRenderer.getHarmonyTextWidth(preset.title, 11.5F, SkijaFontRenderer.FontWeight.REGULAR) + 16.0F;
-            if (chipX + cw > this.modalX + this.modalW - 20.0F) {
-                break;
-            }
-            if (isInside(mx, my, chipX, chipY, cw, 22.0F)) {
-                this.modalTitleInput.setText(preset.title);
-                this.modalUrlInput.setText(preset.url);
-                return;
-            }
-            chipX += cw + 6.0F;
-        }
-
-        float btnY = this.modalY + this.modalH - 46.0F;
-        if (this.editingBookmarkIndex >= 0 && isInside(mx, my, this.modalX + 20.0F, btnY, 72.0F, 30.0F)) {
-            this.webManager.getBookmarkManager().removeBookmark(this.editingBookmarkIndex);
-            closeBookmarkModal();
-            return;
-        }
-
-        float cancelX = this.modalX + this.modalW - 186.0F;
-        float saveX = this.modalX + this.modalW - 100.0F;
-
-        if (isInside(mx, my, cancelX, btnY, 76.0F, 30.0F)) {
-            closeBookmarkModal();
-            return;
-        }
-        if (isInside(mx, my, saveX, btnY, 80.0F, 30.0F)) {
-            submitBookmarkModal();
-        }
+    // 原生回调可能排到下一帧才执行，不能把旧页面的信息写到刚切换的标签。
+    private volatile WebTab nativeOwner;
+    private boolean ownsNativePage(WebTab owner) {
+        return owner != null && !closingCleanly && owner == nativeOwner && owner == webManager.getActiveTab() && !owner.isHomeView();
     }
 
     private String webView2FocusedUrl = "";
     private String webView2ShownUrl = null;
     private double webView2ShownZoom = 1.0;
 
-    private com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.Listener createWebView2Listener() {
-        return new com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.Listener() {
+    private WebView2Host.Listener createWebView2Listener() {
+        return new WebView2Host.Listener() {
             @Override
             public void onReady() {
             }
 
             @Override
             public void onTitleChanged(String title) {
+                WebTab owner = nativeOwner;
                 MC.execute(() -> {
-                    com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebTab tab = JelloWebScreen.this.webManager.getActiveTab();
-                    if (tab != null && title != null) {
-                        tab.setTitle(title);
-                    }
+                    if (ownsNativePage(owner)) owner.setTitle(title);
                 });
             }
 
@@ -3261,29 +1971,28 @@ public class JelloWebScreen extends Screen {
                 if (url == null || url.isEmpty() || "about:blank".equalsIgnoreCase(url)) {
                     return;
                 }
+                WebTab owner = nativeOwner;
                 MC.execute(() -> {
-                    com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebTab tab = JelloWebScreen.this.webManager.getActiveTab();
-                    if (tab != null) {
-                        tab.setCurrentUrl(url);
-                        tab.updateNavState(tab.isLoading(), canGoBack, canGoForward);
-                    }
-                    JelloWebScreen.this.webManager.recordVisitedUrl(url);
+                    if (!ownsNativePage(owner)) return;
+                    owner.setCurrentUrl(url);
+                    owner.updateNavState(owner.isLoading(), canGoBack, canGoForward);
+                    webManager.recordVisitedUrl(url);
                 });
             }
 
             @Override
             public void onUnavailable(String reason) {
-                com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.log("onUnavailable: " + reason);
+                WebView2Host.log("onUnavailable: " + reason);
                 MC.execute(() -> JelloWebScreen.this.webManager.switchToCefFallback());
             }
 
             @Override
             public void onAcceleratorKey(int virtualKey, boolean ctrl, boolean alt, boolean shift) {
                 MC.execute(() -> {
-                    if (JelloWebScreen.this.closingCleanly) {
+                    if (closingCleanly || overlayOpen() || rail.pressed()) {
                         return;
                     }
-                    WebTab tab = JelloWebScreen.this.webManager.getActiveTab();
+                    WebTab tab = webManager.getActiveTab();
                     if (virtualKey == 0x1B) {
                         JelloWebScreen.this.minimizeToBackground();
                     } else if (ctrl && virtualKey == 0x57) {
@@ -3300,13 +2009,13 @@ public class JelloWebScreen extends Screen {
                     } else if (ctrl && virtualKey == 0x30) {
                         JelloWebScreen.this.resetTabZoom(tab);
                     } else if (ctrl && virtualKey == 0x54) {
-                        JelloWebScreen.this.webManager.createNewTab(null, true);
+                        openTab(shift);
                     } else if (ctrl && virtualKey == 0x09) {
-                        int n = JelloWebScreen.this.webManager.getTabs().size();
-                        if (n > 1) {
-                            JelloWebScreen.this.webManager.setActiveTabIndex(
-                                    (JelloWebScreen.this.webManager.getActiveTabIndex() + 1) % n);
-                        }
+                        cycleTab(shift);
+                    } else if (ctrl && virtualKey == 0x4C) {
+                        focusAddress();
+                    } else if (ctrl && virtualKey == 0x44) {
+                        openAddBookmarkModal();
                     }
                 });
             }
@@ -3330,11 +2039,9 @@ public class JelloWebScreen extends Screen {
 
             @Override
             public void onLoadingChanged(boolean loading) {
+                WebTab owner = nativeOwner;
                 MC.execute(() -> {
-                    com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebTab tab = JelloWebScreen.this.webManager.getActiveTab();
-                    if (tab != null) {
-                        tab.setLoading(loading);
-                    }
+                    if (ownsNativePage(owner)) owner.setLoading(loading);
                 });
             }
         };
@@ -3345,7 +2052,7 @@ public class JelloWebScreen extends Screen {
             return;
         }
         try {
-            if (!com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.isSupported()) {
+            if (!WebView2Host.isSupported()) {
                 return;
             }
             long glfwHandle = MC.getMainWindow().getHandle();
@@ -3353,14 +2060,13 @@ public class JelloWebScreen extends Screen {
             if (hwnd == 0L) {
                 return;
             }
-            com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host host =
-                    com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.getInstance();
+            WebView2Host host = WebView2Host.getInstance();
             if (!host.isStarted()) {
                 String userDataDir = new java.io.File(
                         com.mentalfrostbyte.Client.getInstance().file, "jelloweb/webview2").getAbsolutePath();
                 host.start(hwnd, 0, 0, 64, 64, userDataDir, createWebView2Listener());
             }
-            int[] client = com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.clientSize(hwnd);
+            int[] client = WebView2Host.clientSize(hwnd);
             float guiW = Math.max(1.0F, (float) this.widthA);
             float guiH = Math.max(1.0F, (float) this.heightA);
             float sx = client[0] > 0 ? client[0] / guiW : 1.0F;
@@ -3370,8 +2076,9 @@ public class JelloWebScreen extends Screen {
             int w = Math.max(64, Math.round(this.vpW * sx));
             int h = Math.max(64, Math.round(this.vpH * sy));
 
-            com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebTab tab = this.webManager.getActiveTab();
-            boolean chromeModalOpen = this.bookmarkModalOpen || this.cookieModalOpen || this.webContextMenuOpen;
+            WebTab tab = this.webManager.getActiveTab();
+            nativeOwner = tab.isHomeView() ? null : tab;
+            boolean chromeModalOpen = overlayOpen() || homeProgress > 0;
             String url = tab != null && !tab.isHomeView() && !chromeModalOpen ? tab.getEffectiveUrl() : "";
             host.setBounds(x, y, w, h);
             double zoom = Math.pow(1.2, tab != null ? tab.getZoomLevel() : 0.0);
@@ -3380,12 +2087,10 @@ public class JelloWebScreen extends Screen {
                 this.webView2ShownZoom = zoom;
                 host.showTab(url, zoom);
             }
-            if (!url.isEmpty() && !url.equals(this.webView2FocusedUrl)) {
-                this.webView2FocusedUrl = url;
+            if (!url.isEmpty() && browserViewportFocused && !addressInput.isFocused() && !url.equals(webView2FocusedUrl)) {
+                webView2FocusedUrl = url;
                 host.focus();
-            } else if (url.isEmpty()) {
-                this.webView2FocusedUrl = "";
-            }
+            } else if (url.isEmpty() || !browserViewportFocused) webView2FocusedUrl = "";
         } catch (Throwable ignored) {
         }
     }
@@ -3396,7 +2101,7 @@ public class JelloWebScreen extends Screen {
         }
         this.closingCleanly = true;
         resetCursorToArrow();
-        com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.getInstance().setVisible(false);
+        WebView2Host.getInstance().setVisible(false);
         this.webManager.onScreenMinimizedKeepAlive();
         RenderUtil2.resetShaders();
         MC.displayGuiScreen(null);
@@ -3408,77 +2113,11 @@ public class JelloWebScreen extends Screen {
         }
         this.closingCleanly = true;
         resetCursorToArrow();
-        com.mentalfrostbyte.jello.gui.impl.jello.ingame.jelloweb.WebView2Host.getInstance().setVisible(false);
+        WebView2Host.getInstance().setVisible(false);
         this.webManager.onScreenClosedThrottle();
         RenderUtil2.resetShaders();
         MC.displayGuiScreen(null);
     }
-
-    // =========================================================================
-    // Hit Testing & Formatting Utilities
-    // =========================================================================
-
-    private int hitTestTabIndex(int mx, int my) {
-        float tabTopY = this.cardY + 8.0F;
-        int tabH = TOPBAR_H - 8;
-        if (my < tabTopY || my > tabTopY + tabH) {
-            return -1;
-        }
-        List<WebTab> tabs = this.webManager.getTabs();
-        int activeIdx = this.webManager.getActiveTabIndex();
-        if (activeIdx >= 0 && activeIdx < tabs.size()) {
-            float ax = this.tabsStartX + activeIdx * this.tabStepW;
-            if (mx >= ax && mx <= ax + this.tabDrawW - 3.0F) {
-                return activeIdx;
-            }
-        }
-        for (int i = tabs.size() - 1; i >= 0; i--) {
-            float tx = this.tabsStartX + i * this.tabStepW;
-            if (mx >= tx && mx <= tx + this.tabStepW) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private int hitTestBookmarkIndex(int mx, int my) {
-        float stripTop = this.cardY + TOPBAR_H + 1.0F;
-        float stripBottom = this.cardY + this.cardH - ADD_CELL_H - 1.0F;
-        if (mx < this.cardX || mx >= this.cardX + SIDEBAR_W || my < stripTop || my > stripBottom) {
-            return -1;
-        }
-        float iconX = this.cardX + (SIDEBAR_W - BOOKMARK_ICON_SIZE) * 0.5F;
-        int count = this.webManager.getBookmarkManager().getBookmarks().size();
-        for (int i = 0; i < count; i++) {
-            float iconY = stripBottom - 8.0F - BOOKMARK_ICON_SIZE - (i * BOOKMARK_SLOT_PITCH) + this.bookmarkScrollOffset;
-            if (isInside(mx, my, iconX - 3.0F, iconY - 5.0F, BOOKMARK_ICON_SIZE + 10.0F, BOOKMARK_ICON_SIZE + 9.0F)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static String truncateToWidth(String str, float fontSize, float maxWidth) {
-        if (str == null || str.isEmpty()) {
-            return "";
-        }
-        if (SkijaFontRenderer.getHarmonyTextWidth(str, fontSize, SkijaFontRenderer.FontWeight.REGULAR) <= maxWidth) {
-            return str;
-        }
-        String ellipsis = "...";
-        float ellW = SkijaFontRenderer.getHarmonyTextWidth(ellipsis, fontSize, SkijaFontRenderer.FontWeight.REGULAR);
-        float avail = Math.max(4.0F, maxWidth - ellW);
-        int end = str.length();
-        while (end > 1) {
-            end = Character.offsetByCodePoints(str, end, -1);
-            String sub = str.substring(0, end);
-            if (SkijaFontRenderer.getHarmonyTextWidth(sub, fontSize, SkijaFontRenderer.FontWeight.REGULAR) <= avail) {
-                return sub + ellipsis;
-            }
-        }
-        return ellipsis;
-    }
-
     private static boolean isInside(int mx, int my, float x, float y, float w, float h) {
         return mx >= x && mx <= x + w && my >= y && my <= y + h;
     }

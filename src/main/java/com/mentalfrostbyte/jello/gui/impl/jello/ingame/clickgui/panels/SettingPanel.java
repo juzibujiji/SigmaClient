@@ -24,8 +24,11 @@ import com.mentalfrostbyte.jello.util.game.render.RenderUtil;
 import com.mentalfrostbyte.jello.util.system.math.SmoothInterpolator;
 import org.lwjgl.opengl.GL11;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map.Entry;
+import java.util.function.BooleanSupplier;
 
 public class SettingPanel extends ScrollableContentPanel implements Class4342 {
     private final Module module;
@@ -33,7 +36,8 @@ public class SettingPanel extends ScrollableContentPanel implements Class4342 {
     public int field21222 = 200;
     private final HashMap<Text, Setting> field21223 = new HashMap<Text, Setting>();
     private final HashMap<Dropdown, ModeSetting> field21228 = new HashMap<>();
-    public HashMap<Module, CustomGuiScreen> field21224 = new HashMap<Module, CustomGuiScreen>();
+    private final List<SettingRow> rows = new ArrayList<>();
+    private long lastLayout;
     public Animation field21225 = new Animation(114, 114);
     private String field21226 = "";
     private String field21227 = "";
@@ -105,21 +109,13 @@ public class SettingPanel extends ScrollableContentPanel implements Class4342 {
                 int var19 = 114;
                 int var27 = 27;
                 Text var43;
-                this.addToList(
-                        var43 = new Text(panel, setting.getName() + "lbl", var3, var4, this.field21222, var27,
-                                Text.defaultColorHelper, setting.getName()));
+                var43 = new Text(panel, setting.getName() + "lbl", var3, var4, this.field21222, var27,
+                        Text.defaultColorHelper, setting.getName());
+                panel.addToList(var43);
                 this.field21223.put(var43, setting);
-                TextField var35;
-                this.addToList(
-                        var35 = new TextField(
-                                panel,
-                                setting.getName() + "txt",
-                                panel.getWidthA() - var5 - var19,
-                                var4 + var27 / 4 - 1,
-                                var19,
-                                var27,
-                                TextField.field20741,
-                                (String) setting.getCurrentValue()));
+                TextField var35 = new TextField(panel, setting.getName() + "txt", panel.getWidthA() - var5 - var19,
+                        var4 + var27 / 4 - 1, var19, var27, TextField.field20741, (String) setting.getCurrentValue());
+                panel.addToList(var35);
                 var35.setFont(ResourceRegistry.JelloLightFont18);
                 var35.addChangeListener(var1x -> setting.setCurrentValue(var1x.getText()));
                 setting.addObserver(var2x -> {
@@ -180,21 +176,7 @@ public class SettingPanel extends ScrollableContentPanel implements Class4342 {
                 break;
             case UNUSED:
             default:
-                break;
-            case SUBOPTION:
-                CustomGuiScreen var17 = new CustomGuiScreen(panel, setting.getName() + "view", var3, var4,
-                        panel.getWidthA(), 0);
-                int var25 = 0;
-
-                for (Setting var41 : ((SubOptionSetting) setting).getSubSettings()) {
-                    var25 = this.method13531(var17, var41, 0, var25, var5);
-                }
-
-                new ContentSize().setWidth(var17, panel);
-                var17.setSize((var1x, var2x) -> var1x.setWidthA(var2x.getWidthA() - var5));
-                panel.addToList(var17);
-                var4 += var17.getHeightA() + var5;
-                break;
+                return 0;
             case TEXTBOX:
                 Text var32 = new Text(panel, setting.getName() + "lbl", var3, var4, this.field21222, 27,
                         Text.defaultColorHelper, setting.getName());
@@ -540,67 +522,129 @@ public class SettingPanel extends ScrollableContentPanel implements Class4342 {
         if (this.module instanceof CinematicShader cinematicShader) {
             cinematicShader.refreshAvailableShaderPacks();
         }
-        int var4 = 20;
-
-        for (Setting<?> setting : this.module.getSettingMap().values()) {
-            if (setting.isHidden())
-                continue;
-
-            var4 = this.method13531(this, setting, 20, var4, 20);
+        for (Setting<?> setting : module.getSettingMap().values()) {
+            addRow(setting, () -> true);
         }
-
-        int var17 = var4;
-        if (this.module instanceof ModuleWithModuleSettings var18) {
-            // Active sub-mode name drives which SubView is shown. Do NOT call
-            // calledOnEnable() from UI build/rebuild: that re-setStates modules and
-            // was stacking moduleStateListeners on every isHidden-triggered rebuild.
-            String activeModeName = var18.getStringSettingValueByName(var18.customModeName);
-
-            for (Module var10 : var18.moduleArray) {
-                int var11 = 0;
-                CustomGuiScreen var12 = new CustomGuiScreen(this, var10.getName() + "SubView", 0, var17, this.widthA,
-                        this.heightA - var4);
-                var12.setSize((var0, var1) -> var0.setWidthA(var1.getWidthA()));
-
-                for (Setting var14 : var10.getSettingMap().values()) {
-                    // Same hide rules as parent settings — otherwise gated colors/sliders
-                    // still occupy layout and the visibility signature rebuild thrashes.
-                    if (var14.isHidden())
-                        continue;
-                    var11 = this.method13531(var12, var14, 20, var11, 20);
+        if (module instanceof ModuleWithModuleSettings modes) {
+            for (Module mode : modes.moduleArray) {
+                for (Setting<?> setting : mode.getSettingMap().values()) {
+                    addRow(setting, () -> mode.getName().equals(modes.modeSetting.getCurrentValue()));
                 }
-
-                var4 = Math.max(var4 + var11, var4);
-
-                for (CustomGuiScreen var20 : var12.getChildren()) {
-                    if (var20 instanceof Dropdown var15) {
-                        int var16 = var15.method13649() + var15.getYA() + var15.getHeightA() + 14;
-                        var11 = Math.max(var11, var16);
-                    }
-                }
-
-                var12.setHeightA(var11);
-                // Hide inactive modes immediately so rebuild never flashes every mode's options.
-                var12.setSelfVisible(var10.getName().equals(activeModeName));
-                this.addToList(var12);
-                this.field21224.put(var10, var12);
             }
-
-            var18.clearModuleStateListeners();
-            var18.addModuleStateListener((parent, module, enabled) -> {
-                CustomGuiScreen subView = this.field21224.get(module);
-                if (subView != null) {
-                    subView.setSelfVisible(enabled);
-                }
-            });
         }
+        buttonList.method13260().removeIf(ContentSize.class::isInstance);
+        layoutRows(0);
+    }
 
-        this.addToList(new CustomGuiScreen(this, "extentionhack", 0, var4, 0, 20));
+    private void addRow(Setting<?> setting, BooleanSupplier parentVisible) {
+        BooleanSupplier visible = () -> parentVisible.getAsBoolean() && !setting.isHidden();
+        if (setting instanceof SubOptionSetting group) {
+            for (Setting<?> child : group.getSubSettings()) addRow(child, visible);
+            return;
+        }
+        SettingRow row = new SettingRow(buttonList, "row" + rows.size(), setting, visible);
+        rows.add(row);
+        addToList(row);
+    }
+
+    private void layoutRows(float dt) {
+        int y = 20, bottom = y;
+        // 焦点会改变子控件的绘制顺序，不能拿它当作排版顺序。
+        for (SettingRow row : rows) {
+            y += row.layout(y, getWidthA(), dt);
+            bottom = Math.max(bottom, row.getYA() + row.getHeightA());
+        }
+        buttonList.setWidthA(getWidthA());
+        buttonList.setHeightA(bottom + 20);
+        scrollBar.offset = Math.max(0, Math.min(scrollBar.offset, buttonList.getHeightA() - getHeightA()));
+        buttonList.setYA(-scrollBar.offset);
     }
 
     @Override
-    public void updatePanelDimensions(int newHeight, int newWidth) {
-        super.updatePanelDimensions(newHeight, newWidth);
+    public void updatePanelDimensions(int mouseX, int mouseY) {
+        long now = System.nanoTime();
+        layoutRows(lastLayout == 0 ? 0 : (now - lastLayout) / 1_000_000_000F);
+        lastLayout = now;
+        super.updatePanelDimensions(mouseX, mouseY);
+    }
+
+    private final class SettingRow extends CustomGuiScreen {
+        private final Setting<?> setting;
+        private final BooleanSupplier show;
+        private final SettingReveal reveal;
+        private int fullHeight;
+        private float fraction;
+        private Dropdown dropdown;
+
+        SettingRow(CustomGuiScreen parent, String name, Setting<?> setting, BooleanSupplier show) {
+            super(parent, name);
+            this.setting = setting;
+            this.show = show;
+            this.reveal = new SettingReveal(show.getAsBoolean());
+        }
+
+        int layout(int y, int width, float dt) {
+            setYA(y);
+            setWidthA(width);
+            boolean showing = show.getAsBoolean();
+            if (showing && fullHeight == 0) {
+                fullHeight = method13531(this, setting, 20, 0, 20);
+                for (CustomGuiScreen child : getChildren()) {
+                    if (child instanceof Dropdown menu) dropdown = menu;
+                }
+            }
+            if (!showing && isHovered() && fullHeight > 0) {
+                // 先取消按下态，再让拖柄和取色器结束捕获，不能触发一次点击。
+                cancelInput(this);
+                super.onClick2(-10000, -10000, 0);
+            }
+            fraction = reveal.advance(showing, dt);
+            int height = Math.round(fullHeight * fraction);
+            setSelfVisible(height > 0);
+            setHovered(showing && reveal.expanded());
+            int extent = height;
+            if (dropdown != null && reveal.expanded()) {
+                extent = Math.max(height, dropdown.getYA() + dropdown.getHeightA() + dropdown.getPopupHeight());
+            }
+            setHeightA(extent);
+            return height;
+        }
+
+        private void cancelInput(CustomGuiScreen view) {
+            view.setFocused(false);
+            view.field20909 = false;
+            if (view instanceof Dropdown menu) menu.method13658(false);
+            if (view instanceof KeybindComponent key && key.isKeybindListening()) KeybindComponent.clearActiveListening();
+            for (CustomGuiScreen child : view.getChildren()) cancelInput(child);
+        }
+
+        @Override
+        public boolean method13114(int x, int y) {
+            if (!isHovered()) return false;
+            if (dropdown != null && dropdown.method13114(x, y)) return true;
+            return y < method13272() + fullHeight && super.method13114(x, y);
+        }
+
+        @Override
+        public void updatePanelDimensions(int x, int y) {
+            if (!isSelfVisible()) return;
+            if (isHovered()) super.updatePanelDimensions(x, y);
+            else super.updatePanelDimensions(-10000, -10000);
+        }
+
+        @Override
+        public void draw(float alpha) {
+            if (reveal.expanded()) {
+                super.draw(alpha);
+                return;
+            }
+            RenderUtil.method11415(this);
+            try {
+                super.draw(alpha * fraction);
+            } finally {
+                RenderUtil.restoreScissor();
+            }
+        }
     }
 
     @Override

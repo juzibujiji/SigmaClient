@@ -29,7 +29,11 @@ public final class WebTab {
     }
 
     public boolean isHomeView() {
-        return this.homeView || ((this.currentUrl == null || this.currentUrl.isEmpty()) && this.pendingUrl == null && this.browser == null);
+        return this.homeView || !hasPage();
+    }
+
+    private boolean hasPage() {
+        return this.browser != null || !getPageUrl().isEmpty();
     }
 
     public void showHomeView() {
@@ -53,11 +57,13 @@ public final class WebTab {
     }
 
     public String getEffectiveUrl() {
-        if (this.homeView) {
-            return "";
-        }
-        if (this.pendingUrl != null && !this.pendingUrl.isEmpty()) {
-            return this.pendingUrl;
+        return this.homeView ? "" : getPageUrl();
+    }
+
+    private String getPageUrl() {
+        String pending = this.pendingUrl;
+        if (pending != null && !pending.isEmpty()) {
+            return pending;
         }
         return this.currentUrl != null ? this.currentUrl : "";
     }
@@ -116,11 +122,11 @@ public final class WebTab {
     }
 
     public boolean canGoBack() {
-        return !this.homeView && this.canGoBack;
+        return hasPage() && (this.homeView || this.canGoBack);
     }
 
     public boolean canGoForward() {
-        return !this.homeView && this.canGoForward;
+        return !isHomeView() && this.canGoForward;
     }
 
     public void updateNavState(boolean isLoading, boolean canGoBack, boolean canGoForward) {
@@ -197,53 +203,64 @@ public final class WebTab {
         if (b != null) {
             this.pendingUrl = null;
             b.loadURL(url);
-        } else {
-            this.pendingUrl = url;
-            manager.ensureTabBrowserCreated(this);
+            return;
         }
+        this.pendingUrl = url;
+        manager.ensureTabBrowserCreated(this);
         WebView2Host wv2 = WebView2Host.getInstance();
-        if (wv2.isStarted()) {
+        if (wv2.isStarted() && manager.getActiveTab() == this) {
             wv2.navigate(url);
         }
     }
 
     public void goBack() {
-        if (WebView2Host.getInstance().isStarted()) {
-            WebView2Host.getInstance().goBack();
-        }
-        if (this.homeView && this.browser != null) {
-            this.homeView = false;
+        if (isHomeView()) {
+            if (hasPage()) {
+                this.homeView = false;
+            }
             return;
         }
-        if (this.browser != null && this.browser.canGoBack()) {
-            this.browser.goBack();
+        LwjglCefBrowserOsr b = this.browser;
+        if (b != null) {
+            if (b.canGoBack()) {
+                b.goBack();
+            }
+        } else if (WebView2Host.getInstance().isStarted()) {
+            WebView2Host.getInstance().goBack();
         }
     }
 
     public void goForward() {
-        if (WebView2Host.getInstance().isStarted()) {
-            WebView2Host.getInstance().goForward();
+        if (isHomeView()) {
+            return;
         }
-        if (this.browser != null && !this.homeView && this.browser.canGoForward()) {
-            this.browser.goForward();
+        LwjglCefBrowserOsr b = this.browser;
+        if (b != null) {
+            if (b.canGoForward()) {
+                b.goForward();
+            }
+        } else if (WebView2Host.getInstance().isStarted()) {
+            WebView2Host.getInstance().goForward();
         }
     }
 
     public void reloadOrStop() {
-        if (WebView2Host.getInstance().isStarted()) {
+        if (isHomeView()) {
+            return;
+        }
+        LwjglCefBrowserOsr b = this.browser;
+        if (b != null) {
+            if (this.loading) {
+                b.stopLoad();
+            } else {
+                b.reload();
+            }
+        } else if (WebView2Host.getInstance().isStarted()) {
             if (this.loading) {
                 WebView2Host.getInstance().stop();
             } else {
                 WebView2Host.getInstance().reload();
             }
-        }
-        if (this.browser == null || this.homeView) {
-            return;
-        }
-        if (this.loading) {
-            this.browser.stopLoad();
-        } else {
-            this.browser.reload();
         }
     }
 

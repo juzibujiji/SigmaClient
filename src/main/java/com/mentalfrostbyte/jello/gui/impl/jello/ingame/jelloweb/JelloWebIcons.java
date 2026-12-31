@@ -21,17 +21,8 @@ import org.lwjgl.opengl.GL13;
 import org.newdawn.slick.opengl.Texture;
 
 import java.awt.image.BufferedImage;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.function.Consumer;
 
-/**
- * Procedural Skija 8x-supersampled vector icons & filleted slanted trapezoid tab shapes for Jello Web.
- * <p>
- * Icons are rasterized onto an {@link ColorAlphaType#OPAQUE} black canvas and converted via un-premultiplied
- * RGB luminance coverage {@code (r + g + b + 1) / 3} with a 4px transparent guard border and physical-pixel
- * coordinate snapping, eliminating premultiplied alpha quantization and POT edge bleeding.
- */
 public final class JelloWebIcons {
     private static final int SS = 8;
     private static final int GUARD = 4;
@@ -39,7 +30,6 @@ public final class JelloWebIcons {
     private static Texture globeTex;
     private static Texture plusTex;
     private static Texture closeSmallTex;
-    private static Texture badgeCrossTex;
     private static Texture backTex;
     private static Texture forwardTex;
     private static Texture reloadTex;
@@ -48,9 +38,6 @@ public final class JelloWebIcons {
     private static Texture maximizeTex;
     private static Texture restoreTex;
     private static Texture windowCloseTex;
-
-    private static final Map<Long, Texture> slantedTabCache = new HashMap<>();
-    private static final Map<Long, Texture> slantedTabBorderCache = new HashMap<>();
 
     private JelloWebIcons() {
     }
@@ -101,23 +88,6 @@ public final class JelloWebIcons {
             });
         }
         drawTintedTexture(closeSmallTex, x, y, size, size, argb);
-    }
-
-    /**
-     * Ultra-crisp centered micro '×' icon specifically proportioned for the 14×14px bookmark delete badge.
-     */
-    public static void drawBadgeCross(float x, float y, float size, int argb) {
-        if (badgeCrossTex == null) {
-            badgeCrossTex = bakeVectorIcon("jelloweb_badge_cross_v2", 14, canvas -> {
-                try (Paint p = strokePaint(1.65F * SS)) {
-                    float c = 7.0F * SS;
-                    float arm = 2.65F * SS;
-                    canvas.drawLine(c - arm, c - arm, c + arm, c + arm, p);
-                    canvas.drawLine(c + arm, c - arm, c - arm, c + arm, p);
-                }
-            });
-        }
-        drawTintedTexture(badgeCrossTex, x, y, size, size, argb);
     }
 
     public static void drawBack(float x, float y, float size, int argb) {
@@ -233,84 +203,6 @@ public final class JelloWebIcons {
         drawTintedTexture(windowCloseTex, x, y, size, size, argb);
     }
 
-    /**
-     * Draws a crisp filleted slanted trapezoid tab matching the hand-drawn sketch:
-     * straight left edge (with filleted top-left) and angled {@code \} right edge with smooth top-right fillet.
-     */
-    public static void drawSlantedTab(float x, float y, int width, int height, int slantPx,
-                                      int fillArgb, int borderArgb, boolean active) {
-        if (width <= 8 || height <= 8) {
-            return;
-        }
-        long key = (((long) width) << 32) | (((long) height & 0xFFFFL) << 16) | ((long) slantPx & 0xFFFL) | (active ? 0x8000L : 0L);
-        Texture fillTex = slantedTabCache.get(key);
-        Texture borderTex = slantedTabBorderCache.get(key);
-
-        if (fillTex == null || borderTex == null) {
-            if (slantedTabCache.size() > 32) {
-                clearTabCaches();
-            }
-            fillTex = bakeSlantedTab("jelloweb_tab_fill_v2_" + key, width, height, slantPx, false, active);
-            borderTex = bakeSlantedTab("jelloweb_tab_border_v2_" + key, width, height, slantPx, true, active);
-            if (fillTex != null) {
-                slantedTabCache.put(key, fillTex);
-            }
-            if (borderTex != null) {
-                slantedTabBorderCache.put(key, borderTex);
-            }
-        }
-
-        if (fillTex != null) {
-            drawTintedTexture(fillTex, x, y, (float) width, (float) height, fillArgb);
-        }
-        if (borderTex != null && (borderArgb >>> 24) > 0) {
-            drawTintedTexture(borderTex, x, y, (float) width, (float) height, borderArgb);
-        }
-    }
-
-    private static Texture bakeSlantedTab(String name, int logicalW, int logicalH, int slantPx, boolean strokeOnly, boolean active) {
-        int ss = 4;
-        int w = logicalW * ss;
-        int h = logicalH * ss;
-        float slant = slantPx * ss;
-        float rTop = 7.0F * ss;
-        float inset = 0.75F * ss;
-
-        return bakeCustomSize(name, w, h, canvas -> {
-            try (Paint p = new Paint(); Path path = new Path()) {
-                p.setAntiAlias(true);
-                p.setColor(0xFFFFFFFF);
-                if (strokeOnly) {
-                    p.setMode(PaintMode.STROKE);
-                    p.setStrokeWidth(1.0F * ss);
-                    p.setStrokeCap(PaintStrokeCap.ROUND);
-                    p.setStrokeJoin(PaintStrokeJoin.ROUND);
-
-                    path.moveTo(inset, h);
-                    path.lineTo(inset, inset + rTop);
-                    path.quadTo(inset, inset, inset + rTop, inset);
-                    path.lineTo(w - slant - rTop * 0.7F, inset);
-                    path.quadTo(w - slant, inset, w - slant + rTop * 0.32F, inset + rTop * 0.85F);
-                    path.lineTo(w - inset, h);
-                    if (!active) {
-                        path.lineTo(inset, h);
-                    }
-                    canvas.drawPath(path, p);
-                } else {
-                    p.setMode(PaintMode.FILL);
-                    path.moveTo(inset, h);
-                    path.lineTo(inset, inset + rTop);
-                    path.quadTo(inset, inset, inset + rTop, inset);
-                    path.lineTo(w - slant - rTop * 0.7F, inset);
-                    path.quadTo(w - slant, inset, w - slant + rTop * 0.32F, inset + rTop * 0.85F);
-                    path.lineTo(w - inset, h);
-                    path.closePath();
-                    canvas.drawPath(path, p);
-                }
-            }
-        });
-    }
-
     private static Paint strokePaint(float strokeWidth) {
         Paint p = new Paint();
         p.setAntiAlias(true);
@@ -324,14 +216,11 @@ public final class JelloWebIcons {
 
     private static Texture bakeVectorIcon(String name, int logicalSize, Consumer<Canvas> drawer) {
         int px = logicalSize * SS;
-        return bakeCustomSize(name, px, px, drawer);
-    }
-
-    private static Texture bakeCustomSize(String name, int pxW, int pxH, Consumer<Canvas> drawer) {
-        BufferedImage img = new BufferedImage(pxW + GUARD, pxH + GUARD, BufferedImage.TYPE_INT_ARGB);
+        int out = logicalSize * 2;
+        BufferedImage img = new BufferedImage(out + GUARD, out + GUARD, BufferedImage.TYPE_INT_ARGB);
         Bitmap bitmap = new Bitmap();
         try {
-            ImageInfo info = new ImageInfo(pxW, pxH, ColorType.RGBA_8888, ColorAlphaType.OPAQUE);
+            ImageInfo info = new ImageInfo(px, px, ColorType.RGBA_8888, ColorAlphaType.OPAQUE);
             if (!bitmap.allocPixels(info)) {
                 return null;
             }
@@ -339,19 +228,19 @@ public final class JelloWebIcons {
             try {
                 canvas.clear(Color.makeARGB(255, 0, 0, 0));
                 drawer.accept(canvas);
-                byte[] rgba = bitmap.readPixels(info, (long) pxW * 4L, 0, 0);
-                if (rgba == null) {
-                    return null;
-                }
-                int idx = 0;
-                for (int y = 0; y < pxH; y++) {
-                    for (int x = 0; x < pxW; x++) {
-                        int r = rgba[idx++] & 0xFF;
-                        int g = rgba[idx++] & 0xFF;
-                        int b = rgba[idx++] & 0xFF;
-                        idx++;
-                        int cov = (r + g + b + 1) / 3;
-                        img.setRGB(x, y, cov == 0 ? 0 : ((cov << 24) | 0x00FFFFFF));
+                byte[] rgba = bitmap.readPixels(info, (long) px * 4L, 0, 0);
+                if (rgba == null) return null;
+                // 黑底白线，单通道即覆盖率。直接将 8 倍图交给 GL_LINEAR 会跳过大部分样点。
+                int block = SS / 2;
+                for (int y = 0; y < out; y++) {
+                    for (int x = 0; x < out; x++) {
+                        int sum = 0;
+                        for (int dy = 0; dy < block; dy++) {
+                            int offset = ((y * block + dy) * px + x * block) * 4;
+                            for (int dx = 0; dx < block; dx++) sum += rgba[offset + dx * 4] & 0xFF;
+                        }
+                        int alpha = (sum + block * block / 2) / (block * block);
+                        img.setRGB(x, y, (alpha << 24) | 0xFFFFFF);
                     }
                 }
             } finally {
@@ -419,20 +308,4 @@ public final class JelloWebIcons {
         GL13.glActiveTexture(prevActiveTex);
     }
 
-    private static void clearTabCaches() {
-        for (Texture t : slantedTabCache.values()) {
-            try {
-                t.release();
-            } catch (Throwable ignored) {
-            }
-        }
-        slantedTabCache.clear();
-        for (Texture t : slantedTabBorderCache.values()) {
-            try {
-                t.release();
-            } catch (Throwable ignored) {
-            }
-        }
-        slantedTabBorderCache.clear();
-    }
 }

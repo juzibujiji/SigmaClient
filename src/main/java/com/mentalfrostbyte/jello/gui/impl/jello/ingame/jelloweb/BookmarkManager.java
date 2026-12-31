@@ -47,11 +47,13 @@ public final class BookmarkManager {
     public static final class BookmarkEntry {
         public final String title;
         public final String url;
+        public final String host;
         public final int accentColor;
         public final String monogram;
 
         public BookmarkEntry(String title, String url) {
             this.url = normalizeUrl(url);
+            this.host = extractFullHost(this.url);
             String cleanTitle = (title == null || title.trim().isEmpty()) ? deriveDisplayName(this.url) : title.trim();
             this.title = cleanTitle;
             this.accentColor = computeDomainColor(this.url, cleanTitle);
@@ -110,6 +112,7 @@ public final class BookmarkManager {
     private final CopyOnWriteArrayList<BookmarkEntry> bookmarks = new CopyOnWriteArrayList<>();
     private final Map<String, BufferedImage> pendingFaviconImages = new ConcurrentHashMap<>();
     private final Map<String, Texture> faviconTextures = new ConcurrentHashMap<>();
+    private final Set<String> checkedLocalIcons = ConcurrentHashMap.newKeySet();
     private final Map<String, Boolean> attemptedFavicons = new ConcurrentHashMap<>();
     private final ExecutorService faviconPool = Executors.newFixedThreadPool(3, r -> {
         Thread t = new Thread(r, "JelloWeb-Favicon");
@@ -126,6 +129,15 @@ public final class BookmarkManager {
     private volatile float customH = 0.0F;
 
     private boolean loaded = false;
+    private final File directory;
+
+    public BookmarkManager() {
+        this(null);
+    }
+
+    BookmarkManager(File directory) {
+        this.directory = directory;
+    }
 
     public synchronized void ensureLoaded() {
         if (this.loaded) {
@@ -141,9 +153,6 @@ public final class BookmarkManager {
             this.bookmarks.add(new BookmarkEntry("网易云游戏", "https://cg.163.com/"));
             this.bookmarks.add(new BookmarkEntry("Bilibili", "https://www.bilibili.com/"));
             save();
-            for (BookmarkEntry entry : this.bookmarks) {
-                requestFaviconAsync(entry.url);
-            }
             return;
         }
 
@@ -183,10 +192,6 @@ public final class BookmarkManager {
             }
         } catch (Throwable t) {
             Client.logger.warn("Failed to read jelloweb/bookmarks.json", t);
-        }
-
-        for (BookmarkEntry entry : this.bookmarks) {
-            requestFaviconAsync(entry.url);
         }
     }
 
@@ -296,6 +301,21 @@ public final class BookmarkManager {
         }
     }
 
+    synchronized void moveBookmark(BookmarkEntry entry, int target) {
+        int source = getBookmarks().indexOf(entry);
+        if (source < 0 || source == target || target < 0 || target >= this.bookmarks.size()) {
+            return;
+        }
+        this.bookmarks.remove(source);
+        this.bookmarks.add(target, entry);
+        save();
+    }
+
+    synchronized void restoreBookmark(BookmarkEntry entry, int index) {
+        this.bookmarks.add(Math.min(index, this.bookmarks.size()), entry);
+        save();
+    }
+
     public synchronized void save() {
         try {
             File file = getBookmarksFile();
@@ -360,6 +380,17 @@ public final class BookmarkManager {
         if (host.isEmpty()) {
             return null;
         }
+        return pollIcon(host, url);
+    }
+
+    // 查看站点数据不能因缺少图标而向浏览过的站点发送请求。
+    public Texture pollLocalIcon(String domain) {
+        String host = domain.startsWith(".") ? domain.substring(1) : domain;
+        if (host.startsWith("www.")) host = host.substring(4);
+        return host.isEmpty() ? null : pollIcon(host, null);
+    }
+
+    private Texture pollIcon(String host, String url) {
         Texture existing = this.faviconTextures.get(host);
         if (existing != null) {
             return existing;
@@ -372,8 +403,35 @@ public final class BookmarkManager {
                 return uploaded;
             }
         }
-        requestFaviconAsync(url);
+        if (url != null) {
+            requestFaviconAsync(url);
+        } else if (!attemptedFavicons.containsKey(host) && checkedLocalIcons.add(host)) {
+            faviconPool.submit(() -> loadLocalIcon(host));
+        }
         return null;
+    }
+
+    private File iconFile(String host) {
+        String name = host.replaceAll("[^a-zA-Z0-9._-]", "_") + "_v2.png";
+        return new File(new File(getJelloWebDir(), "favicons"), name);
+    }
+
+    private boolean loadLocalIcon(String host) {
+        File file = iconFile(host);
+        try {
+            if (file.length() <= 64L) return false;
+            BufferedImage image = ImageIO.read(file);
+            if (image == null || image.getWidth() < 12 || image.getHeight() < 12) return false;
+            // v2 缓存已经带透明保护边，重复缩放会让图标偏离中心。
+            int storedSize = 64 + getFaviconGuardPx();
+            if (image.getWidth() != storedSize || image.getHeight() != storedSize) {
+                image = normalizeIconSize(image, 64);
+            }
+            pendingFaviconImages.putIfAbsent(host, image);
+            return true;
+        } catch (java.io.IOException ignored) {
+            return false;
+        }
     }
 
     public void requestFaviconAsync(String rawPageUrl) {
@@ -384,26 +442,7 @@ public final class BookmarkManager {
         }
 
         this.faviconPool.submit(() -> {
-            File cacheDir = new File(getJelloWebDir(), "favicons");
-            if (!cacheDir.exists()) {
-                cacheDir.mkdirs();
-            }
-            String safeFile = host.replaceAll("[^a-zA-Z0-9._-]", "_") + "_v2.png";
-            File cachedPng = new File(cacheDir, safeFile);
-
-            try {
-                if (cachedPng.exists()) {
-                    if (cachedPng.length() > 64L) {
-                        BufferedImage diskImg = ImageIO.read(cachedPng);
-                        if (diskImg != null && diskImg.getWidth() >= 12 && diskImg.getHeight() >= 12) {
-                            this.pendingFaviconImages.put(host, normalizeIconSize(diskImg, 64));
-                            return;
-                        }
-                    }
-                    cachedPng.delete();
-                }
-            } catch (Throwable ignored) {
-            }
+            if (loadLocalIcon(host)) return;
 
             Set<String> candidates = new LinkedHashSet<>();
             // 1. Try fast standard origin endpoints FIRST so opening bookmarks never wastes bandwidth scraping 48KB HTML!
@@ -449,8 +488,7 @@ public final class BookmarkManager {
             if (!cacheDir.exists()) {
                 cacheDir.mkdirs();
             }
-            String safeFile = host.replaceAll("[^a-zA-Z0-9._-]", "_") + "_v2.png";
-            ImageIO.write(scaled, "PNG", new File(cacheDir, safeFile));
+            ImageIO.write(scaled, "PNG", iconFile(host));
         } catch (Throwable ignored) {
         }
         this.pendingFaviconImages.put(host, scaled);
@@ -808,12 +846,13 @@ public final class BookmarkManager {
         this.faviconPool.shutdownNow();
     }
 
-    private static File getJelloWebDir() {
+    private File getJelloWebDir() {
+        if (directory != null) return directory;
         File base = Client.getInstance().file != null ? Client.getInstance().file : new File("sigma5");
         return new File(base, "jelloweb");
     }
 
-    private static File getBookmarksFile() {
+    private File getBookmarksFile() {
         return new File(getJelloWebDir(), "bookmarks.json");
     }
 
@@ -912,7 +951,7 @@ public final class BookmarkManager {
         return Character.toUpperCase(core.charAt(0)) + core.substring(1);
     }
 
-    private static int computeDomainColor(String url, String title) {
+    static int computeDomainColor(String url, String title) {
         String host = extractFullHost(url);
         if (host.contains("kurogames")) {
             return 0xFF2B3344;
@@ -936,8 +975,8 @@ public final class BookmarkManager {
             return 0xFF0284C7;
         }
         String key = host.isEmpty() ? title : host;
-        int hash = Math.abs(key.hashCode());
-        return BADGE_PALETTE[hash % BADGE_PALETTE.length];
+        int hash = key.hashCode();
+        return BADGE_PALETTE[Math.abs(hash % BADGE_PALETTE.length)];
     }
 
     private static String computeMonogram(String title, String url) {
